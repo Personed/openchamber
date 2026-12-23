@@ -51,6 +51,7 @@ import { useComposerReferenceDrafts } from './composer/input/useComposerReferenc
 import { useComposerReferencePicker } from './composer/input/useComposerReferencePicker';
 import { useComposerReferencePickerState } from './composer/input/useComposerReferencePickerState';
 import { useComposerReviewFlow } from './composer/input/useComposerReviewFlow';
+import { useComposerSuggestion } from './composer/input/useComposerSuggestion';
 import { useComposerRows } from './composer/input/useComposerRows';
 import { useComposerTextValue } from './composer/state/composerText';
 import { findMagicPromptCommand, parseSlashCommand } from './composer/submit/slashCommands';
@@ -184,8 +185,12 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
         const command = parseSlashCommand(text);
         return command !== null && findMagicPromptCommand(command.name) !== null;
     });
+    const suggestion = useComposerSuggestion({
+        sessionScope, sessionLifecycle, draftText, editorState, queueState, inlineContext, sendAvailability,
+        direction: i18n.direction, recordingActive: dictation.recordingActive, parallelActive: parallelRun.parallel.isActive,
+    });
     const rows = useComposerRows({
-        props, draftText, editorState, i18n, preferences, mobileShell, inlineContext, referenceActions,
+        props, i18n, preferences, inlineContext, referenceActions,
         sendAvailability, sessionScope, queueState, draftTarget, selection, queueActions: sending,
         sessionLifecycle, editorActions, referencePicker,
         showAgentStatus: (!sendActions.localCommand || isLocalPrompt) && !parallelRun.parallel.isActive,
@@ -203,7 +208,7 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     const keyHandler = createComposerKeyHandler({
         largePasteState, editorState, draftText, autocompleteState, preferences, expansion,
         mobileActions, sessionScope, sessionLifecycle, editorActions, queueState, queueActions: sending,
-        draftHistory, sendAvailability, submission: sending,
+        draftHistory, sendAvailability, submission: sending, suggestion,
     });
     const editorHandlers = useComposerEditorHandlers({
         editorActions, createComposerKeyHandler: keyHandler, largePasteState, editorState, mobileShell,
@@ -215,7 +220,7 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
                 editorState, draftText, mobilePanels, sessionScope, sessionLifecycle, draftHistory,
                 mobileActions, inlineContext, sendActions, expansion, preferences, draftTarget,
                 controls, props, mobileShell, language, sendAvailability, runtime, referenceActions,
-                rows, filePicker, referencePicker, editorActions, completions, fileDrop, parallelRun,
+                rows, suggestion, filePicker, referencePicker, editorActions, completions, fileDrop, parallelRun,
                 editorHandlers, paste, dictation, selection,
             })}
             {renderComposerDialogs({

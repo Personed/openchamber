@@ -132,10 +132,13 @@ model context is small. Page/count bounds are not a network-byte quota.
 1. The server's existing global event fan-out calls `processPayload`. At an
    idle event the runtime first asks the injected `evaluateTurn` (the
    session-work runtime, `../session-work/DOCUMENTATION.md`): one Jev call says
-   which enabled fields are worth the Small Model. It then arms the 60-second
-   quiet window for those fields only, and arms nothing when Jev ruled both out.
-   An unknown answer (no Jev, a failure) keeps every enabled field, so without
-   Jev nothing changes. A newer event drops a pending answer. A session that
+   which enabled fields are worth the Small Model. A suggestion needs three
+   seconds of quiet after the idle event. A recap alone needs one minute.
+   Time spent checking the turn counts toward that wait. When both fields
+   qualify, one call generates both after three seconds and the reminder under
+   the reply still waits a minute. If Jev rules out both, no timer starts.
+   An unknown answer (no Jev, a failure) keeps every enabled field. A newer
+   event drops a pending answer. A session that
    `../session-lineage.js` knows to be a subsession arms nothing at all: no
    gate, no timer, no read. No history scan or
    startup backfill runs.
@@ -285,9 +288,9 @@ When a session turns busy, the runtime also deletes the assist it wrote
 payloads written by an earlier process; the `time.idle` rule retires those.
 
 - `packages/ui/src/lib/sessionAssistMetadata.ts` parses the payload and owns freshness.
-- `packages/ui/src/hooks/useSessionAssist.ts` adds live-status and settings gating.
-- `SessionRecapSpacer` shows the reminder in the reserved gap under the reply.
-- `SessionSuggestionChip` fills the composer; it never sends automatically.
+- `useSessionAssistState` gates the reminder under the reply in `SessionRecapSpacer`.
+- `useComposerSuggestion` supplies the empty chat field's placeholder. Accepting
+  the suggestion puts it in the draft for editing. Sending is a separate action.
 - Sidebar rows (`SessionNodeItem`, Projects view) show the current recap in
   the whole-row tooltip under the same freshness rule, hidden while a turn runs
   and when `sessionRecapEnabled` is off. The sidebar no longer marks open

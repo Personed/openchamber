@@ -228,6 +228,39 @@ describe('session assist runtime', () => {
       ]);
     });
 
+    it('counts the turn-end check toward the three seconds and generates both fields once', async () => {
+      serveSession();
+      const gate = Promise.withResolvers();
+      const { runtime, persistSessionAssist, finished } = run({ quietMs: undefined, evaluateTurn: () => gate.promise });
+
+      runtime.processPayload(idle(), '/chat');
+      await vi.advanceTimersByTimeAsync(2_000);
+      gate.resolve({ recap: true, suggestion: true });
+      await vi.advanceTimersByTimeAsync(999);
+      expect(fetch).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetch).toHaveBeenCalled();
+      await finished();
+      expect(persistSessionAssist.mock.calls[0][2]).toMatchObject({ recap: 'Did the thing.', suggestion: 'Verify it.' });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(persistSessionAssist).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      { getTargets: () => ({ recap: true, suggestion: false }) },
+      { evaluateTurn: async () => ({ recap: true, suggestion: false }) },
+    ])('keeps the minute wait when only a recap is needed', async (options) => {
+      serveSession();
+      const { runtime, persistSessionAssist, finished } = run({ quietMs: undefined, ...options });
+
+      runtime.processPayload(idle(), '/chat');
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(fetch).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await finished();
+      expect(persistSessionAssist.mock.calls[0][2]).toMatchObject({ recap: 'Did the thing.', suggestion: '' });
+    });
+
     it('announces nothing when the recap and the suggestion are both off', async () => {
       const { runtime, changes } = run({ getTargets: () => ({ recap: false, suggestion: false }) });
 
@@ -263,12 +296,16 @@ describe('session assist runtime', () => {
       expect(changes.map((change) => change.pending)).toEqual([true, false]);
     });
 
-    it('ends the wait when a new turn starts first', async () => {
-      const { runtime, changes } = run({ quietMs: 60_000 });
+    it('cancels the suggestion without a read when a new turn starts first', async () => {
+      serveSession();
+      const { runtime, changes } = run({ quietMs: undefined });
 
       runtime.processPayload(idle(), '/chat');
+      await vi.advanceTimersByTimeAsync(2_999);
       runtime.processPayload({ type: 'session.status', properties: { sessionID: 'ses_1', status: { type: 'busy' } } }, '/chat');
+      await vi.advanceTimersByTimeAsync(60_000);
 
+      expect(fetch).not.toHaveBeenCalled();
       expect(changes).toEqual([
         { sessionId: 'ses_1', directory: '/chat', pending: true },
         { sessionId: 'ses_1', directory: '/chat', pending: false },

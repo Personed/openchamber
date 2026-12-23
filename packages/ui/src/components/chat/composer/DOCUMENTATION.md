@@ -249,8 +249,8 @@ says what the session waits on or runs (`ReadOnlySessionRows`: trust pause,
 worktree setup, goal, auto-review, PR watch, extension waits, background
 commands, the queue), the same components in the same order, because a lead's
 worker is read-only and still waits, and its own chat is where the user sees
-what it waits on and stops it. Rows that feed the next message (suggestion,
-done and review hints, the agent for the next message, reverted messages) stay
+what it waits on and stops it. Rows that feed the next message (done
+and review hints, the agent for the next message, reverted messages) stay
 out, and queued messages there offer reorder and remove but no Edit or Send:
 nobody writes into a session another agent runs until they take it over. A
 folder the banner already names (outside the project, or gone) hides the trust
@@ -266,10 +266,18 @@ so one wait shows one line, and appears only once the creation has taken
 300 ms, `useShownAfter`, so a fast server never flashes it), the goal (`SessionGoalRow`), a
 review loop and, once it ends, its result until dismissed, a dispute unfolding in place (`AutoReviewStrip`), the pull requests the agent waits on with Stop watching, several collapsed into a count (`PullRequestWatchStrip`), background commands, a staged revert
 (`RevertedMessagesStrip`), the queue (`QueuedMessagesStrip`),
-the "looks done" hint or the review offer, the suggestion
-(`SessionSuggestionChip`), and the agent notice. BTW hides the other top rows.
-A pending form, a nonempty queue, composer content and a new-session draft hide the suggestion; a
-new-session draft also hides the queue.
+the "looks done" hint or the review offer, and the agent notice. BTW hides the
+other top rows. A new-session draft also hides the queue.
+
+`useComposerSuggestion` selects the current turn's suggestion for the empty
+chat field, including the collapsed mobile pill. It replaces the placeholder
+without increasing the height of the composer. An active turn, a draft (even
+whitespace or attachments), a pending form, a queue, dictation and other input
+modes keep the suggestion hidden. Shell and slash commands are ineligible.
+The forward arrow key (left in RTL) or the apply button copies the full text
+into the draft for editing. Tab still cycles agents. Tapping the pill opens
+the editor and leaves the choice to the user. Dismissal removes only that
+turn's suggestion and keeps its recap.
 
 The agent notice compares the prompt agent with the recorded agent for this
 composer's session. A direct send shows any switch it will carry. The main
@@ -618,7 +626,7 @@ spacer height is the resting composer (the smallest height the
 slot has measured) plus an 80px gap, or the current height minus an 8px
 overlap into the gap, whichever is larger. With the last turn's own bottom
 padding the visible band at rest is about 104px. A row appearing inside the
-composer (suggestion, "looks done") or a few lines of
+composer ("looks done") or a few lines of
 text grow into the band without moving the transcript; persistent session strips
 (`data-composer-persistent-rows`, such as background commands, waits, PR watch,
 goals, or queued messages) add to the resting height instead, so sending while one

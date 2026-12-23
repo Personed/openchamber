@@ -6,6 +6,8 @@ import type { useComposerSendAvailability } from './useComposerSendAvailability'
 import type { useComposerSendActions } from './useComposerSendActions';
 import type { useComposerSelection } from './useComposerSelection';
 import type { useComposerRuntime } from './useComposerRuntime';
+import type { ComposerSuggestion } from './useComposerSuggestion';
+import { SessionSuggestionActions } from '../../SessionSuggestionActions';
 import type { useComposerRows } from './useComposerRows';
 import type { useComposerReferencePicker } from './useComposerReferencePicker';
 import type { useComposerReferenceActions } from './useComposerReferenceActions';
@@ -91,6 +93,7 @@ type Dependencies = {
     sendAvailability: Pick<ReturnType<typeof useComposerSendAvailability>, 'hasContent' | 'pendingFirstSend' | 'canAbort' | 'canSend' | 'isPageWaiting'>;
     runtime: Pick<ReturnType<typeof useComposerRuntime>, 'isVSCode'>;
     referenceActions: Pick<ReturnType<typeof useComposerReferenceActions>, 'trackerPickers' | 'guestAttachItems' | 'openGuestAttach'>;
+    suggestion: ComposerSuggestion | null;
     rows: Pick<ReturnType<typeof useComposerRows>, 'composerTopRows' | 'contextRows' | 'mobileModelAgentRow'>;
     filePicker: Pick<ReturnType<typeof useComposerFilePicker>, 'handlePickLocalFiles'>;
     referencePicker: Pick<ReturnType<typeof useComposerReferencePicker>, 'openGitHubPicker' | 'repositoryProvider'>;
@@ -108,7 +111,7 @@ export function renderComposerForm({
     historySearchState, largePasteState, column, autocompleteState, dropState, i18n, editorState,
     draftText, mobilePanels, sessionScope, sessionLifecycle, draftHistory, mobileActions, inlineContext,
     sendActions, expansion, preferences, draftTarget, controls, props, mobileShell: mobile, language,
-    sendAvailability, runtime, referenceActions, rows, filePicker, referencePicker, editorActions,
+    sendAvailability, runtime, referenceActions, rows, suggestion, filePicker, referencePicker, editorActions,
     completions, fileDrop, parallelRun: parallelControls, editorHandlers, paste, dictation, selection,
 }: Dependencies) {
     const { setPromptHistorySearchForm, promptHistorySearch } = historySearchState;
@@ -295,6 +298,7 @@ export function renderComposerForm({
                 ) : isMobile && !mobileComposerExpanded && !isBtwActive ? (
                     <MobilePillComposer
                         message={pillText}
+                        suggestion={suggestion?.text}
                         messageContent={withAttachmentChips(pillText, attachmentFilenames, 'pill').map((part) =>
                             isValidElement(part) ? part : withSharedPageTitles(part, language.linkedReferences))}
                         sessionId={currentSessionId}
@@ -436,7 +440,11 @@ export function renderComposerForm({
                         {contextRows ? <div className="relative z-10 px-1.5">{contextRows}</div> : null}
                         <div
                             ref={dictationHeightHostRef}
-                            className={cn("relative overflow-hidden", isComposerExpanded && 'flex flex-1 min-h-0 flex-col')}
+                            className={cn(
+                                'relative overflow-hidden',
+                                isComposerExpanded && 'flex flex-1 min-h-0 flex-col',
+                                suggestion && (isMobile ? 'pe-20' : 'pe-16'),
+                            )}
                             data-composer-morph-prompt={isMobile ? 'true' : undefined}
                             onDragEnter={handleDragEnter}
                             onDragOver={handleDragOver}
@@ -473,7 +481,7 @@ export function renderComposerForm({
                                     : currentSessionId || newSessionDraftOpen
                                         ? inputMode === 'shell'
                                             ? t('chat.chatInput.placeholder.shell')
-                                            : t(useCompactChatPlaceholder ? 'chat.chatInput.placeholder.chatCompact' : 'chat.chatInput.placeholder.chat')
+                                            : suggestion?.text.replace(/\s+/g, ' ') ?? t(useCompactChatPlaceholder ? 'chat.chatInput.placeholder.chatCompact' : 'chat.chatInput.placeholder.chat')
                                         : t('chat.chatInput.placeholder.selectSession')}
                                 editable={Boolean(currentSessionId || newSessionDraftOpen)}
                                 autoCorrect={composerAutoCorrect({ isMobile })}
@@ -488,6 +496,7 @@ export function renderComposerForm({
                                 className={cn(
                                     // oxlint-disable-next-line openchamber/no-physical-sides -- OverlayScrollbar anchors to physical right; .cm-content reserves the 12px right gutter inside the scroller
                                     'min-h-[52px] pl-3 pr-0 relative z-10',
+                                    suggestion && '[&_.cm-line::before]:max-w-full [&_.cm-line::before]:truncate [&_.cm-line::before]:opacity-100!',
                                     isComposerExpanded
                                         ? cn('h-full min-h-0', isMobile ? 'py-2.5' : 'py-4')
                                         : isMobile
@@ -496,6 +505,13 @@ export function renderComposerForm({
                                     inputMode === 'shell' ? 'font-mono' : 'typography-markdown md:typography-ui-label',
                                 )}
                             />
+                            {suggestion && (
+                                <SessionSuggestionActions
+                                    suggestion={suggestion}
+                                    isMobile={isMobile}
+                                    isMobileExpanded={isMobileExpanded}
+                                />
+                            )}
                         </div>
                     </div>
                     <ComposerFooter

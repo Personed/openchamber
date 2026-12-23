@@ -19,6 +19,7 @@ import { ComposerAttachmentControls, type ComposerTrackerPicker } from './Compos
 
 export interface MobilePillComposerProps {
     message: string;
+    suggestion?: string;
     messageContent?: React.ReactNode;
     sessionId: string | null;
     newSessionDraftOpen: boolean;
@@ -49,6 +50,7 @@ export function MobilePillComposer(props: MobilePillComposerProps) {
     const shortcutOverrides = useUIStore((state) => state.shortcutOverrides);
     const {
         message,
+        suggestion,
         messageContent,
         sessionId: currentSessionId,
         newSessionDraftOpen,
@@ -121,15 +123,16 @@ export function MobilePillComposer(props: MobilePillComposerProps) {
                     onClick={onExpand}
                 >
                     <span
+                        dir={suggestion ? 'auto' : undefined}
                         className={cn(
                             'truncate typography-ui-label',
-                            message.trim() ? 'text-foreground' : 'text-muted-foreground/40',
+                            message.trim() ? 'text-foreground' : suggestion ? 'text-muted-foreground' : 'text-muted-foreground/40',
                         )}
                     >
                         {message.trim()
                             ? messageContent ?? message
                             : currentSessionId || newSessionDraftOpen
-                                ? t('chat.chatInput.placeholder.chatCompact')
+                                ? suggestion ?? t('chat.chatInput.placeholder.chatCompact')
                                 : t('chat.chatInput.placeholder.selectSession')}
                     </span>
                 </button>
