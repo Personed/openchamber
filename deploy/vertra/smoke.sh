@@ -1,0 +1,38 @@
+#!/bin/bash
+# Exercise a freshly unpacked release with an empty profile.
+set -euo pipefail
+dir=$(mktemp -d)
+export VERTRA_HOME="$dir/home" PORT=18545
+export OPENCHAMBER_UI_PASSWORD="$(openssl rand -hex 24)"
+mkdir -p "$VERTRA_HOME/workspaces/fixture"
+echo "local changes" > "$VERTRA_HOME/workspaces/fixture/notes"
+version=$(node -p "require('./package.json').version")
+test -x node_modules/@opencode/cli-linux-x64-baseline/bin/opencode
+test -s web/dist/mobile.html
+test -s sdk/dist/index.js
+sh start.sh > "$dir/log" 2>&1 &
+server=$!
+cleanup() {
+  grep -a '^\[vertra\]' "$dir/log" || true
+  kill "$server" 2>/dev/null || true
+  wait "$server" || true
+  rm -rf "$dir"
+}
+trap cleanup EXIT
+for attempt in {1..75}; do
+  kill -0 "$server"
+  if grep -aq 'opencode=ready terminal=ready' "$dir/log" && grep -aq 'backup=verified' "$dir/log"; then break; fi
+  sleep 1
+done
+grep -aq 'opencode=ready terminal=ready' "$dir/log"
+grep -aq 'backup=verified' "$dir/log"
+base="http://localhost:$PORT"
+curl -fsS "$base/health" | node -e '
+const health = JSON.parse(require("node:fs").readFileSync(0));
+if (health.openchamberVersion !== process.argv[1] || !health.isOpenCodeReady || !health.openCodeRunning) process.exit(1);
+' "$version"
+curl -fsS "$base/" -o /dev/null
+test "$(curl -sS -o /dev/null -w '%{http_code}' "$base/api/session")" = 401
+backup=$(basename "$VERTRA_HOME"/.project-backups/*.tar.gz)
+HOME="$VERTRA_HOME" bun backup.mjs restore "$backup" "$dir/restore"
+cmp "$dir/restore/fixture/notes" "$VERTRA_HOME/workspaces/fixture/notes"

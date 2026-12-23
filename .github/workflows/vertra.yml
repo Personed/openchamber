@@ -1,0 +1,96 @@
+name: Vertra web release
+on:
+  push:
+    branches: ['release/vertra-*']
+    paths-ignore: ['vertracloud.config', 'deploy/vertra/README.md']
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths: ['vertracloud.config', 'deploy/vertra/**', '.github/workflows/vertra.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      OPENCHAMBER_SKIP_BUNDLED_OPENCODE_SERVER: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+      - name: Build web and SDK from this commit
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          version=$(node -p "require('./deploy/vertra/package.json').version")
+          npm pkg set version="$version" --workspace @openchamber/web --workspace @openchamber/ui --workspace @openchamber/sdk --include-workspace-root
+          bun run --cwd packages/sdk build
+          bun run build:web
+          test -s packages/web/dist/index.html
+          test -s packages/web/dist/mobile.html
+      - name: Exercise recovery and assemble the production archive
+        run: |
+          set -euo pipefail
+          bun test deploy/vertra/backup.test.mjs
+          bun run --cwd packages/web vitest run server/lib/opencode/restart-resume.test.js server/lib/workflows/machine-agents.test.js
+          node deploy/vertra/stage.mjs "$RUNNER_TEMP/runtime"
+          echo "$GITHUB_SHA" > "$RUNNER_TEMP/runtime/source"
+          tar -czf "$RUNNER_TEMP/openchamber.tar.gz" -C "$RUNNER_TEMP/runtime" .
+          cd "$RUNNER_TEMP/runtime"
+          bun install --production --frozen-lockfile
+          bash "$GITHUB_WORKSPACE/deploy/vertra/smoke.sh"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vertra
+          path: ${{ runner.temp }}/openchamber.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    if: github.repository == 'Personed/openchamber' && startsWith(github.ref, 'refs/heads/release/vertra-') && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          sparse-checkout: deploy/vertra
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: vertra
+      - name: Store the tested package under its immutable commit
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          blob=$(git hash-object -w openchamber.tar.gz)
+          tree=$(printf '100644 blob %s\topenchamber.tar.gz\n' "$blob" | git mktree)
+          commit=$(git commit-tree "$tree" -m "Vertra web build of $GITHUB_SHA")
+          git push origin "$commit:refs/heads/vertra-build/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          echo "Package commit $commit" >> "$GITHUB_STEP_SUMMARY"
+          sha256sum openchamber.tar.gz >> "$GITHUB_STEP_SUMMARY"
+
+  verify:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      - name: Check the pinned archive and run the production entrypoint
+        run: |
+          set -euo pipefail
+          bash deploy/vertra/verify.sh

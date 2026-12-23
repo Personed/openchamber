@@ -5,8 +5,62 @@
     "": {
       "name": "openchamber-vertra-runtime",
       "dependencies": {
-        "@openchamber/web": "2.11.2",
         "@opencode/cli-linux-x64-baseline": "2.6.6",
+      },
+    },
+    "sdk": {
+      "name": "@openchamber/sdk",
+      "version": "2.12.0",
+      "bin": {
+        "openchamber-guest-bundle": "./scripts/bundle-guest.ts",
+        "openchamber-guest-check": "./scripts/check-guest.ts",
+      },
+      "dependencies": {
+        "zod": "^4.3.6",
+      },
+    },
+    "web": {
+      "name": "@openchamber/web",
+      "version": "2.12.0",
+      "bin": {
+        "openchamber": "./build/bin/cli.js",
+      },
+      "dependencies": {
+        "7zip-bin": "5.2.0",
+        "@clack/prompts": "^1.1.0",
+        "@ff-labs/fff-node": "0.10.5",
+        "@gitbeaker/rest": "43.8.0",
+        "@huggingface/tokenizers": "0.2.0",
+        "@lydell/node-pty": "1.2.0-beta.12",
+        "@octokit/rest": "^22.0.1",
+        "@openchamber/sdk": "workspace:*",
+        "@opencode/client": "2.6.6",
+        "@opencode/pty": "0.6.1",
+        "@opencode/schema": "2.6.6",
+        "@parcel/watcher": "2.6.0",
+        "@simplewebauthn/server": "13.3.3",
+        "@vscode/ripgrep": "^1.18.0",
+        "bun-pty": "0.6.3",
+        "compression": "^1.8.1",
+        "cron-parser": "^5.10.1",
+        "express": "^5.1.0",
+        "http-proxy-middleware": "^3.0.5",
+        "jose": "^6.1.3",
+        "jsonc-parser": "^3.3.1",
+        "luxon": "^3.5.0",
+        "node-pty": "1.2.0-beta.19",
+        "openai": "^7.18.0",
+        "piper-phonemize-node": "1.6.1",
+        "psychoscript": "0.20.0",
+        "qrcode-terminal": "^0.12.0",
+        "reflect-metadata": "^0.2.2",
+        "sherpa-onnx-node": "2.0.4",
+        "simple-git": "^4.0.2",
+        "undici": "8.14.1",
+        "web-push": "^3.6.7",
+        "ws": "^8.18.3",
+        "yaml": "^2.8.1",
+        "zod": "^4.3.6",
       },
     },
   },
@@ -91,9 +145,9 @@
 
     "@octokit/types": ["@octokit/types@18.0.0", "", { "dependencies": { "@octokit/openapi-types": "^29.0.1" } }, "sha512-l6bAF43PNxkJp6g+W4PjoUSSkxHomXw2nOum5CTftJz1NlV3vu93NImgOYtLf6CbBUb5j+fiuzW0PPQ5JTSvZA=="],
 
-    "@openchamber/sdk": ["@openchamber/sdk@2.11.2", "", { "dependencies": { "zod": "^4.3.6" }, "bin": { "openchamber-guest-check": "scripts/check-guest.ts", "openchamber-guest-bundle": "scripts/bundle-guest.ts" } }, "sha512-6j40c1mD8jrqJvJ/XQ0dD1XaWbRPCIhGFugj3/ASrnxrdYOFRxhViHlAB9x/W0lwXVs/haKIvHuKS/k+VKJ6Mg=="],
+    "@openchamber/sdk": ["@openchamber/sdk@workspace:sdk"],
 
-    "@openchamber/web": ["@openchamber/web@2.11.2", "", { "dependencies": { "7zip-bin": "5.2.0", "@clack/prompts": "^1.1.0", "@ff-labs/fff-node": "0.10.5", "@gitbeaker/rest": "43.8.0", "@huggingface/tokenizers": "0.2.0", "@lydell/node-pty": "1.2.0-beta.12", "@octokit/rest": "^22.0.1", "@openchamber/sdk": "2.11.2", "@opencode/client": "2.6.6", "@opencode/pty": "0.6.1", "@opencode/schema": "2.6.6", "@parcel/watcher": "2.6.0", "@simplewebauthn/server": "13.3.3", "@vscode/ripgrep": "^1.18.0", "bun-pty": "0.6.3", "compression": "^1.8.1", "cron-parser": "^5.10.1", "express": "^5.1.0", "http-proxy-middleware": "^3.0.5", "jose": "^6.1.3", "jsonc-parser": "^3.3.1", "luxon": "^3.5.0", "node-pty": "1.2.0-beta.19", "openai": "^7.18.0", "piper-phonemize-node": "1.6.1", "psychoscript": "0.20.0", "qrcode-terminal": "^0.12.0", "reflect-metadata": "^0.2.2", "sherpa-onnx-node": "2.0.4", "simple-git": "^4.0.2", "undici": "8.14.1", "web-push": "^3.6.7", "ws": "^8.18.3", "yaml": "^2.8.1", "zod": "^4.3.6" }, "bin": { "openchamber": "build/bin/cli.js" } }, "sha512-2fhhm+tS4hMTMvq4D9AL9qGvPRTJ4cOO8Zj3zcQSmELK5x1262HK96K6ubRYG6eeCWed0kOxbTEwxPILG/VH2A=="],
+    "@openchamber/web": ["@openchamber/web@workspace:web"],
 
     "@opencode/cli-linux-x64-baseline": ["@opencode/cli-linux-x64-baseline@2.6.6", "", { "os": "linux", "cpu": "x64" }, "sha512-tzhBmvOjF2LAA1L8/3Pv3ReIJ1fqVKnEUvNHMhPP93bx+rrq7DVr/uq2hfcZQsElpvKo7V0BHet4kHCVczTlUQ=="],
 
@@ -252,6 +306,8 @@
     "braces": ["braces@3.0.3", "", { "dependencies": { "fill-range": "^7.1.1" } }, "sha512-yQbXgO/OSZVD2IsiLlro+7Hf6Q18EJrKSEsdoMzKePKXct3gvD8oLcOQdIzGupr5Fj+EDe8gO/lxc1BzfMpxvA=="],
 
     "buffer-equal-constant-time": ["buffer-equal-constant-time@1.0.1", "", {}, "sha512-zRpUiDwd/xk6ADqPMATG8vc9VPrkck7T07OIx0gnjmJAnHnTVXNQG3vfvWNuiZIkwu9KrKdA1iJKfsfTVxE6NA=="],
+
+    "bun-pty": ["bun-pty@0.6.3", "", {}, "sha512-NUcJFYMZjKJ4vLsT9Tbk3LsWoh4gqCyPTIsVzlj7gSX1NbQZkDvWajG13yYg4yh5qeMgZFS+6dYCK+008+1xew=="],
 
     "bytes": ["bytes@3.1.2", "", {}, "sha512-/Nf7TyzTx6S3yRJObOAV7956r8cr2+Oj8AC5dt8wSP3BQAoeX58NoHyCU8P8zGkNXStjTSi6fzO6F0pBdcYbEg=="],
 
@@ -534,10 +590,6 @@
     "@octokit/plugin-rest-endpoint-methods/@octokit/types": ["@octokit/types@16.0.0", "", { "dependencies": { "@octokit/openapi-types": "^27.0.0" } }, "sha512-sKq+9r1Mm4efXW1FCk7hFSeJo4QKreL/tTbR0rz/qx/r1Oa2VV83LTA/H/MuCOX7uCIJmQVRKBcbmWoySjAnSg=="],
 
     "@octokit/request/content-type": ["content-type@3.1.1", "", {}, "sha512-GW4qUsfFo59d0HbUibDlWv5wPz+vAAcaTWbKIuKCf0JkC7wWkSyf8f13IpXn5JkeMlB2P8iTSSIjwXljorg2vA=="],
-
-    "@openchamber/web/bun-pty": ["bun-pty@0.6.3", "", { "bundled": true }, "sha512-NUcJFYMZjKJ4vLsT9Tbk3LsWoh4gqCyPTIsVzlj7gSX1NbQZkDvWajG13yYg4yh5qeMgZFS+6dYCK+008+1xew=="],
-
-    "@openchamber/web/zod": ["zod@4.6.7", "", { "bundled": true }, "sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg=="],
 
     "accepts/negotiator": ["negotiator@1.1.0", "", { "dependencies": { "content-type": "^2.1.0" } }, "sha512-NMPBRMJgiQHjbd8phG3Vebdx4kZ1H121rbl5IkMqeOsahptB9BKo/d7oJ3zTXqTgagn2bWlNSXkh0QUGM31RYg=="],
 

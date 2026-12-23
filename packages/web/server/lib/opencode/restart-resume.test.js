@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SessionMessage } from '@opencode/schema';
 
@@ -284,5 +287,67 @@ describe('restart auto-resume fallback', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     const ids = fetchImpl.mock.calls.map(([, init]) => JSON.parse(init.body).id);
     expect(ids[1]).not.toBe(ids[0]);
+  });
+});
+
+describe('managed service restart', () => {
+  const directories = [];
+  afterEach(() => {
+    for (const runtime of runtimes.splice(0)) runtime.dispose();
+    for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
+    vi.useRealTimers();
+  });
+
+  const restart = (mode) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const directory = mkdtempSync(join(tmpdir(), 'openchamber-resume-'));
+    directories.push(directory);
+    const sends = [];
+    const requests = [];
+    const launch = () => createRuntime(async (url, init) => {
+      requests.push(url);
+      if (init.method === 'POST') {
+        sends.push(JSON.parse(init.body));
+        return jsonResponse(200);
+      }
+      if (mode === 'offline' && requests.length === 1) return jsonResponse(503);
+      if (url.endsWith('/active')) return Response.json({ data: mode === 'active' ? { ses_a: {} } : {} });
+      if (url.includes('/message?')) {
+        const data = [{ type: 'user', id: mode === 'newer' ? 'msg_other' : 'msg_original' }];
+        if (mode === 'done') data.unshift({ type: 'idle', id: 'msg_finished', outcome: 'succeeded' });
+        return Response.json({ data, cursor: {} });
+      }
+      return Response.json({ data: { id: 'ses_a', time: mode === 'archived' ? { archived: 10 } : {} } });
+    }, { restartStorage: { directory, isManaged: () => mode !== 'external' } });
+    const old = launch();
+    const prompt = (runtime, id) => runtime.processOpenCodeSsePayload({
+      type: 'message.updated', properties: { info: { id, sessionID: 'ses_a', role: 'user' } },
+    }, { spaceId: mode === 'remote' ? 'node' : null });
+    prompt(old, 'msg_original');
+    markBusy(old, 'ses_a');
+    if (mode === 'idle') old.processOpenCodeSsePayload({ type: 'session.status', properties: { sessionID: 'ses_a', status: { type: 'idle' } } });
+    old.dispose();
+    const next = launch();
+    next.recoverAfterBoot();
+    next.recoverAfterBoot();
+    if (mode === 'manual') prompt(next, 'msg_manual');
+    return { sends, launch };
+  };
+
+  it.each(['busy', 'offline'])('continues one unfinished user turn once across boots (%s)', async (mode) => {
+    const { sends, launch } = restart(mode);
+    await vi.advanceTimersByTimeAsync(RESTART_RESUME_GRACE_MS - 1);
+    expect(sends).toEqual([]);
+    await vi.advanceTimersByTimeAsync(RETRY_MS + 1);
+    expect(sends).toMatchObject([{ resume: true, metadata: { notice: 'opencode-restart' } }]);
+    launch().recoverAfterBoot();
+    await vi.advanceTimersByTimeAsync(RESTART_RESUME_GRACE_MS);
+    expect(sends).toHaveLength(1);
+  });
+
+  it.each(['done', 'idle', 'active', 'newer', 'manual', 'remote', 'external', 'archived'])('leaves %s sessions alone', async (mode) => {
+    const { sends } = restart(mode);
+    await vi.advanceTimersByTimeAsync(RESTART_RESUME_GRACE_MS * 2);
+    expect(sends).toEqual([]);
   });
 });

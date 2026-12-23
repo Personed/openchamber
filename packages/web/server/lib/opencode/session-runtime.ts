@@ -1,3 +1,4 @@
+import { createRestartJournal, needsContinuation, postRestartContinuation, type RestartStorage } from './restart-journal.js';
 import { createMessageId } from '../dispatch-results/runtime.js';
 import { isNumber, isString } from '../shared/object-guards.js';
 import type { JsonValue } from '../shared/json-values.js';
@@ -44,6 +45,7 @@ export interface SessionRuntimeDependencies<Client> {
   buildOpenCodeUrl?: (route: string, prefix: string) => string;
   getOpenCodeAuthHeaders?: () => Record<string, string>;
   fetchImpl?: typeof fetch;
+  restartStorage?: RestartStorage | undefined;
 }
 type ActivityPhase = 'busy' | 'idle' | 'cooldown';
 interface Resume {
@@ -51,6 +53,7 @@ interface Resume {
   attempted: boolean;
 }
 interface ResumeCheck {
+  recoveredUser?: string | undefined;
   timer: ReturnType<typeof setTimeout> | null;
   attempt: number;
   resume: Resume;
@@ -83,10 +86,6 @@ const SESSION_STATE_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
 export const RESTART_RESUME_GRACE_MS = 60 * 1000;
 const RESTART_RESUME_RETRY_MS = 15 * 1000;
 const RESTART_RESUME_ATTEMPTS = 3;
-const RESTART_RESUME_TIMEOUT_MS = 15 * 1000;
-const RESTART_RESUME_TEXT =
-  'OpenChamber restarted OpenCode while a response was still running. Continue from where you left off without repeating completed work.';
-
 const CONTEXT_READINGS_MAX = 2000;
 
 const finiteCount = <Value>(value: Value) => (isNumber(value) && Number.isFinite(value) && value > 0 ? value : 0);
@@ -108,13 +107,14 @@ export const createSessionRuntime = <Client>({
   readTurnStart = null,
   buildOpenCodeUrl,
   getOpenCodeAuthHeaders,
-  fetchImpl = fetch,
+  fetchImpl = fetch, restartStorage,
 }: SessionRuntimeDependencies<Client>) => {
   const sessionActivityPhases = new Map<string, { phase: ActivityPhase; updatedAt: number }>();
   const sessionActivityCooldowns = new Map<string, ReturnType<typeof setTimeout>>();
   const sessionStates = new Map<string, SessionState>();
   const turnStarts = new Map<string, { startedAt: number; running: boolean }>();
   const turnStartReads = new Map<string, object>();
+  const journal = restartStorage && createRestartJournal(restartStorage);
   const restartResumeTimers = new Map<string, ResumeCheck>();
   const restartResumes = new Map<string, Resume>();
   const latestUserMessages = new Map<string, string>();
@@ -249,6 +249,7 @@ export const createSessionRuntime = <Client>({
       const info = isEventObject(properties.info) ? properties.info : {};
       const sessionId = readRequestId(properties.sessionID) || readRequestId(info.id);
       if (sessionId) {
+        journal?.forget(sessionId);
         deletedAt.set(sessionId, Date.now());
         cancelRestartResume(sessionId);
         restartResumes.delete(sessionId);
@@ -516,44 +517,29 @@ export const createSessionRuntime = <Client>({
     restartResumeTimers.delete(sessionId);
   };
 
-  const postRestartContinuation = async (sessionId: string, id: string) => {
-    if (!buildOpenCodeUrl || !getOpenCodeAuthHeaders) throw new Error('Missing restart continuation connection');
-    const fetchPath = `/api/session/${encodeURIComponent(sessionId)}/synthetic`;
-    const response = await fetchImpl(buildOpenCodeUrl(fetchPath, ''), {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-        ...getOpenCodeAuthHeaders(),
-      },
-      body: JSON.stringify({
-        id,
-        text: RESTART_RESUME_TEXT,
-        resume: true,
-        delivery: 'steer',
-        metadata: { notice: 'opencode-restart' },
-      }),
-      signal: AbortSignal.timeout(RESTART_RESUME_TIMEOUT_MS),
-    });
-    await response.body?.cancel().catch(() => undefined);
-    if (!response.ok) {
-      const error: Error & { status?: number } = new Error(`OpenCode restart continuation failed with ${response.status}`);
-      error.status = response.status;
-      throw error;
-    }
-  };
-
   const checkRestartResume = (sessionId: string, check: ResumeCheck) => {
     if (restartResumeTimers.get(sessionId) !== check) return;
     const state = sessionStates.get(sessionId);
-    if (!state || state.status === 'busy' || state.status === 'retry') {
+    if ((!state && !check.recoveredUser) || state?.status === 'busy' || state?.status === 'retry') {
       restartResumeTimers.delete(sessionId);
       return;
     }
     void (async () => {
-      check.resume.attempted = true;
       try {
-        await postRestartContinuation(sessionId, check.resume.id);
+        if (check.recoveredUser) {
+          const eligible = journal?.isManaged() && buildOpenCodeUrl && getOpenCodeAuthHeaders &&
+            await needsContinuation(sessionId, check.recoveredUser, { buildOpenCodeUrl, getOpenCodeAuthHeaders, fetchImpl });
+          if (restartResumeTimers.get(sessionId) !== check) return;
+          if (!eligible || !journal?.isManaged() || isolatedSessionIds.has(sessionId)) {
+            journal?.forget(sessionId);
+            restartResumeTimers.delete(sessionId);
+            return;
+          }
+        }
+        if (journal && !journal.forget(sessionId)) throw new Error('Cannot consume turn checkpoint');
+        check.resume.attempted = true;
+        if (!buildOpenCodeUrl || !getOpenCodeAuthHeaders) return;
+        await postRestartContinuation(sessionId, check.resume.id, { buildOpenCodeUrl, getOpenCodeAuthHeaders, fetchImpl });
         if (restartResumeTimers.get(sessionId) !== check) return;
         restartResumeTimers.delete(sessionId);
       } catch (error) {
@@ -573,7 +559,7 @@ export const createSessionRuntime = <Client>({
     })();
   };
 
-  const scheduleRestartResume = (sessionId: string) => {
+  const scheduleRestartResume = (sessionId: string, recoveredUser?: string) => {
     cancelRestartResume(sessionId);
     if (isolatedSessionIds.has(sessionId)) return false;
     if (!buildOpenCodeUrl || !getOpenCodeAuthHeaders) return false;
@@ -583,7 +569,7 @@ export const createSessionRuntime = <Client>({
       resume = { id: createMessageId(Date.now()), attempted: false };
       restartResumes.set(sessionId, resume);
     }
-    const check: ResumeCheck = { timer: null, attempt: 0, resume };
+    const check: ResumeCheck = { timer: null, attempt: 0, resume, recoveredUser };
     restartResumeTimers.set(sessionId, check);
     check.timer = setTimeout(() => checkRestartResume(sessionId, check), RESTART_RESUME_GRACE_MS);
     return true;
@@ -681,7 +667,9 @@ export const createSessionRuntime = <Client>({
       if (sessionId && tokens > 0) recordContext(sessionId, { state: 'measured', tokens });
       const messageId = readRequestId(info?.id);
       if (info?.role === 'user' && sessionId && messageId && latestUserMessages.get(sessionId) !== messageId) {
+        journal?.forget(sessionId);
         latestUserMessages.set(sessionId, messageId);
+        if (!isolatedSessionIds.has(sessionId) && activeSessionIds.has(sessionId)) journal?.track(sessionId, messageId);
         cancelRestartResume(sessionId);
         restartResumes.delete(sessionId);
       }
@@ -691,12 +679,17 @@ export const createSessionRuntime = <Client>({
     if (spaceId) isolatedSessionIds.set(update.sessionId, spaceId);
 
     if (update.type === 'busy' || update.type === 'retry') {
+      if (!isolatedSessionIds.has(update.sessionId) && !restartResumes.get(update.sessionId)?.attempted) {
+        journal?.track(update.sessionId, latestUserMessages.get(update.sessionId));
+      }
       if (update.turnStartedAt !== null) {
         turnStarts.set(update.sessionId, { startedAt: update.turnStartedAt, running: true });
         turnStartReads.delete(update.sessionId);
       }
       setSessionActivityPhase(update.sessionId, 'busy');
     } else if (update.type === 'idle') {
+      if (restartResumeTimers.get(update.sessionId)?.recoveredUser) cancelRestartResume(update.sessionId);
+      journal?.forget(update.sessionId);
       endTurn(update.sessionId);
       setSessionActivityPhase(update.sessionId, 'cooldown');
       settlePendingRequest('permissions', update.sessionId, '');
@@ -784,6 +777,13 @@ export const createSessionRuntime = <Client>({
     remoteOriginOf: (sessionId: string) => isolatedSessionIds.get(sessionId),
     trackWaitingPage,
     resetAllSessionActivityToIdle,
+    recoverAfterBoot() {
+      for (const { session, user } of journal?.takePrevious() ?? []) {
+        if (sessionStates.has(session) || latestUserMessages.has(session)) continue;
+        latestUserMessages.set(session, user);
+        scheduleRestartResume(session, user);
+      }
+    },
     interruptBusySessionsAfterRestart,
     dispose,
   };
