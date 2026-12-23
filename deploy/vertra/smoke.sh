@@ -35,4 +35,4 @@ curl -fsS "$base/" -o /dev/null
 test "$(curl -sS -o /dev/null -w '%{http_code}' "$base/api/session")" = 401
 backup=$(basename "$VERTRA_HOME"/.project-backups/*.tar.gz)
 HOME="$VERTRA_HOME" bun backup.mjs restore "$backup" "$dir/restore"
-cmp "$dir/restore/fixture/notes" "$VERTRA_HOME/workspaces/fixture/notes"
+cmp "$dir/restore/workspaces/fixture/notes" "$VERTRA_HOME/workspaces/fixture/notes"

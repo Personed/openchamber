@@ -15,6 +15,13 @@ test('recovers edits and git history to a fresh directory and preserves the last
   expect(await snapshot(home)).toBeUndefined();
   await mkdir(join(root, 'project one/.git'), { recursive: true });
   await mkdir(join(root, 'node_modules'));
+  await mkdir(join(home, '.config/openchamber'), { recursive: true });
+  await mkdir(join(home, 'clone'));
+  await writeFile(join(home, 'clone/source'), 'main');
+  await symlink(join(home, '.config'), join(home, 'alias'));
+  const projects = ['clone', 'workspaces/project one', '.config', 'alias', '../outside', '.', '.project-backups']
+    .map((path) => ({ path: join(home, path) }));
+  await writeFile(join(home, '.config/openchamber/settings.json'), JSON.stringify({ projects }));
   await writeFile(join(root, 'project one/.git/HEAD'), 'ref: refs/heads/main');
   await symlink('project one', join(root, 'link'));
   const now = Date.now();
@@ -28,10 +35,13 @@ test('recovers edits and git history to a fresh directory and preserves the last
   expect((await readdir(backups)).sort()).toEqual(saved.slice(1));
   expect((await stat(join(backups, saved[1]))).mode & 0o077).toBe(0);
   await restore(home, saved[1], restored);
-  expect(await readFile(join(restored, 'project one/ação'), 'utf8')).toBe('1');
-  expect(await readFile(join(restored, 'project one/.git/HEAD'), 'utf8')).toBe('ref: refs/heads/main');
-  expect(await readlink(join(restored, 'link'))).toBe('project one');
-  expect(await readdir(restored)).not.toContain('node_modules');
+  expect((await readdir(restored)).sort()).toEqual(['clone', 'workspaces']);
+  expect(await readFile(join(restored, 'clone/source'), 'utf8')).toBe('main');
+  const recovered = join(restored, 'workspaces');
+  expect(await readFile(join(recovered, 'project one/ação'), 'utf8')).toBe('1');
+  expect(await readFile(join(recovered, 'project one/.git/HEAD'), 'utf8')).toBe('ref: refs/heads/main');
+  expect(await readlink(join(recovered, 'link'))).toBe('project one');
+  expect(await readdir(recovered)).not.toContain('node_modules');
   await expect(restore(home, saved[1], root)).rejects.toThrow();
   expect(await readFile(join(root, 'project one/ação'), 'utf8')).toBe('3');
   await appendFile(join(backups, saved[2]), 'corrupt');

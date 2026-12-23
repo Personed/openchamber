@@ -1,9 +1,9 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { lstat, mkdir, readdir, rename, rm, statfs, unlink } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, realpath, rename, rm, statfs, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { createGzip } from 'node:zlib';
 
@@ -28,6 +28,29 @@ async function tar(args, cwd, consume) {
   }
 }
 
+async function projectRoots(home) {
+  const settings = await readFile(join(home, '.config/openchamber/settings.json'), 'utf8')
+    .catch((error) => { if (error.code !== 'ENOENT') throw error; return '{}'; });
+  const { projects = [] } = JSON.parse(settings);
+  const names = new Set(['workspaces']);
+  for (const project of projects) {
+    if (typeof project?.path !== 'string') continue;
+    const path = resolve(home, project.path.replace(/^~\//, ''));
+    const name = relative(home, path);
+    if (!name || name.startsWith('.') || name.startsWith('workspaces/')) continue;
+    try {
+      if (await realpath(path) === path && (await lstat(path)).isDirectory()) names.add(name);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+  const roots = [];
+  for (const name of [...names].sort()) {
+    if (!roots.some((parent) => name.startsWith(parent + '/'))) roots.push(name);
+  }
+  return roots;
+}
+
 export async function snapshot(home, now = Date.now()) {
   const root = join(home, 'workspaces');
   const dir = folder(home);
@@ -35,7 +58,8 @@ export async function snapshot(home, now = Date.now()) {
   if (!(await lstat(root)).isDirectory() || !(await lstat(dir)).isDirectory()) throw new Error('Invalid workspace');
   const previous = (await readdir(dir)).filter((file) => archive.test(file)).sort().reverse();
   if (previous.length && now - Number(previous[0].slice(0, 13)) < interval) return;
-  if (!(await readdir(root)).length) return;
+  const roots = await projectRoots(home);
+  if (roots.length === 1 && !(await readdir(root)).length) return;
   const { bavail, bsize } = await statfs(dir);
   const budget = Math.min(512 * MiB, bavail * bsize - 256 * MiB);
   if (budget <= 0) throw new Error('Insufficient disk space');
@@ -44,7 +68,7 @@ export async function snapshot(home, now = Date.now()) {
   try {
     const hash = createHash('sha256');
     let bytes = 0;
-    await tar(['--exclude=node_modules', '-cf', '-', '.'], root, (stream) =>
+    await tar(['--exclude=node_modules', '-cf', '-', '--', ...roots], home, (stream) =>
       pipeline(stream, createGzip({ level: 3 }), async function* (chunks) {
         for await (const chunk of chunks) {
           bytes += chunk.length;

@@ -9,9 +9,12 @@ const checkpoint = z.object({
   user: z.string().regex(/^msg_[a-zA-Z0-9]+$/),
   at: z.number().int().positive(),
 });
-const archive = z.object({ id: z.string(), time: z.object({ archived: z.number().nullish() }) });
+const chat = z.object({
+  id: z.string(), time: z.object({ archived: z.number().nullish() }), parentID: z.string().nullish(),
+  metadata: z.object({ openchamber: z.object({ kind: z.string().optional() }).optional() }).optional(),
+});
 const messages = z.object({ data: z.array(z.object({
-  type: z.string(), id: z.string(), outcome: z.string().optional(),
+  type: z.string(), id: z.string(),
   metadata: z.object({ notice: z.string().optional() }).optional(),
 })) });
 const active = z.record(z.string(), z.unknown());
@@ -83,11 +86,12 @@ export async function needsContinuation(session: string, user: string, connectio
     return unwrapOpenCodeResponse(await response.json());
   };
   const path = '/api/session/' + encodeURIComponent(session);
-  const record = archive.safeParse(await read(path));
+  const record = chat.safeParse(await read(path));
   if (!record.success || record.data.id !== session || record.data.time.archived) return false;
+  if (record.data.parentID || record.data.metadata?.openchamber?.kind === 'workflow-agent') return false;
   const page = messages.parse(await read(path + '/message?limit=50&order=desc'));
-  for (const [index, message] of page.data.entries()) {
-    if (message.type === 'idle' && (index !== 0 || message.outcome !== 'interrupted')) return false;
+  for (const message of page.data) {
+    if (message.type === 'idle') return false;
     if (message.type === 'synthetic' && message.metadata?.notice === 'opencode-restart') return false;
     if (message.type === 'user') {
       return message.id === user && !Object.hasOwn(active.parse(await read('/api/session/active')), session);

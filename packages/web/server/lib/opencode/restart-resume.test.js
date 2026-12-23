@@ -314,10 +314,15 @@ describe('managed service restart', () => {
       if (url.endsWith('/active')) return Response.json({ data: mode === 'active' ? { ses_a: {} } : {} });
       if (url.includes('/message?')) {
         const data = [{ type: 'user', id: mode === 'newer' ? 'msg_other' : 'msg_original' }];
+        if (mode === 'cancelled') data.unshift({ type: 'idle', id: 'msg_stopped', outcome: 'interrupted' });
         if (mode === 'done') data.unshift({ type: 'idle', id: 'msg_finished', outcome: 'succeeded' });
         return Response.json({ data, cursor: {} });
       }
-      return Response.json({ data: { id: 'ses_a', time: mode === 'archived' ? { archived: 10 } : {} } });
+      return Response.json({ data: {
+        id: 'ses_a', time: mode === 'archived' ? { archived: 10 } : {},
+        parentID: mode === 'child' ? 'ses_parent' : undefined,
+        metadata: mode === 'workflow' ? { openchamber: { kind: 'workflow-agent' } } : undefined,
+      } });
     }, { restartStorage: { directory, isManaged: () => mode !== 'external' } });
     const old = launch();
     const prompt = (runtime, id) => runtime.processOpenCodeSsePayload({
@@ -345,7 +350,7 @@ describe('managed service restart', () => {
     expect(sends).toHaveLength(1);
   });
 
-  it.each(['done', 'idle', 'active', 'newer', 'manual', 'remote', 'external', 'archived'])('leaves %s sessions alone', async (mode) => {
+  it.each(['done', 'idle', 'active', 'newer', 'manual', 'remote', 'external', 'archived', 'child', 'workflow', 'cancelled'])('leaves %s sessions alone', async (mode) => {
     const { sends } = restart(mode);
     await vi.advanceTimersByTimeAsync(RESTART_RESUME_GRACE_MS * 2);
     expect(sends).toEqual([]);
