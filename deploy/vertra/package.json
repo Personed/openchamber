@@ -1,1 +1,8 @@
-{"name":"openchamber-vertra-runtime","private":true,"dependencies":{"@openchamber/web":"2.11.2"}}
+{
+  "name": "openchamber-vertra-runtime",
+  "private": true,
+  "dependencies": {
+    "@openchamber/web": "2.11.2",
+    "@opencode/cli-linux-x64-baseline": "2.6.6"
+  }
+}

@@ -6,6 +6,7 @@
       "name": "openchamber-vertra-runtime",
       "dependencies": {
         "@openchamber/web": "2.11.2",
+        "@opencode/cli-linux-x64-baseline": "2.6.6",
       },
     },
   },
@@ -93,6 +94,8 @@
     "@openchamber/sdk": ["@openchamber/sdk@2.11.2", "", { "dependencies": { "zod": "^4.3.6" }, "bin": { "openchamber-guest-check": "scripts/check-guest.ts", "openchamber-guest-bundle": "scripts/bundle-guest.ts" } }, "sha512-6j40c1mD8jrqJvJ/XQ0dD1XaWbRPCIhGFugj3/ASrnxrdYOFRxhViHlAB9x/W0lwXVs/haKIvHuKS/k+VKJ6Mg=="],
 
     "@openchamber/web": ["@openchamber/web@2.11.2", "", { "dependencies": { "7zip-bin": "5.2.0", "@clack/prompts": "^1.1.0", "@ff-labs/fff-node": "0.10.5", "@gitbeaker/rest": "43.8.0", "@huggingface/tokenizers": "0.2.0", "@lydell/node-pty": "1.2.0-beta.12", "@octokit/rest": "^22.0.1", "@openchamber/sdk": "2.11.2", "@opencode/client": "2.6.6", "@opencode/pty": "0.6.1", "@opencode/schema": "2.6.6", "@parcel/watcher": "2.6.0", "@simplewebauthn/server": "13.3.3", "@vscode/ripgrep": "^1.18.0", "bun-pty": "0.6.3", "compression": "^1.8.1", "cron-parser": "^5.10.1", "express": "^5.1.0", "http-proxy-middleware": "^3.0.5", "jose": "^6.1.3", "jsonc-parser": "^3.3.1", "luxon": "^3.5.0", "node-pty": "1.2.0-beta.19", "openai": "^7.18.0", "piper-phonemize-node": "1.6.1", "psychoscript": "0.20.0", "qrcode-terminal": "^0.12.0", "reflect-metadata": "^0.2.2", "sherpa-onnx-node": "2.0.4", "simple-git": "^4.0.2", "undici": "8.14.1", "web-push": "^3.6.7", "ws": "^8.18.3", "yaml": "^2.8.1", "zod": "^4.3.6" }, "bin": { "openchamber": "build/bin/cli.js" } }, "sha512-2fhhm+tS4hMTMvq4D9AL9qGvPRTJ4cOO8Zj3zcQSmELK5x1262HK96K6ubRYG6eeCWed0kOxbTEwxPILG/VH2A=="],
+
+    "@opencode/cli-linux-x64-baseline": ["@opencode/cli-linux-x64-baseline@2.6.6", "", { "os": "linux", "cpu": "x64" }, "sha512-tzhBmvOjF2LAA1L8/3Pv3ReIJ1fqVKnEUvNHMhPP93bx+rrq7DVr/uq2hfcZQsElpvKo7V0BHet4kHCVczTlUQ=="],
 
     "@opencode/client": ["@opencode/client@2.6.6", "", { "dependencies": { "@opencode/protocol": "2.6.6", "@opencode/schema": "2.6.6" }, "peerDependencies": { "effect": "4.1.0", "solid-js": ">=1.9.0" }, "optionalPeers": ["effect", "solid-js"] }, "sha512-m8X7AxB2ec/REbpHGnpalZPgzWJSgZzraGOkcza9kOObZLYcn/4VOZTzqILIe7sXXnjvxsVxeWyp0EGpMYTNNA=="],
 
