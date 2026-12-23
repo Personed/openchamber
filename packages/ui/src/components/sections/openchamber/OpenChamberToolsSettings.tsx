@@ -506,7 +506,6 @@ export const OpenChamberToolsSettings: React.FC = () => {
                     onVariantChange={handleDreamingVariantChange}
                     placeholder={t('settings.openchamber.tools.dreamingModel.default')}
                     className="min-w-0 max-w-[16rem]"
-                    disabled={!agentMemoryDreamingEnabled}
                   />
                 </div>
               </div>

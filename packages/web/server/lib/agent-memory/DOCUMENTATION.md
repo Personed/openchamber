@@ -2,6 +2,10 @@
 
 ## Ownership
 
+The separate [idle maintenance](../idle-maintenance/DOCUMENTATION.md) worker
+extracts new entries from recent conversations. Its insert-only write checks
+for conflicts and revalidates the source before committing under the memory lock.
+
 This module owns the agent memory store (`runtime.ts`), the `openchamber_memory`
 tool's actions (`actions.ts`), the panel's routes (`routes.ts`), which store a
 folder belongs to (`project-resolution.ts`), and dreaming (`dreaming.ts`), the

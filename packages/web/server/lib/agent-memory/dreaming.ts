@@ -71,6 +71,7 @@ interface DreamDependencies {
   };
   isAutoModel?: (model: { providerID: string; modelID: string }) => boolean;
   memorySyncReady?: () => boolean;
+  organize?: (run: () => Promise<void>) => Promise<void>;
   fetchImpl?: typeof fetch;
   now?: () => number;
   setTimer?: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>;
@@ -538,7 +539,8 @@ export const createMemoryDreaming = (deps: DreamDependencies) => {
         if (!memorySyncReady()) return;
         const pass = await findDuePass(settings);
         if (!pass) return;
-        await runPass(settings, pass);
+        if (deps.organize) await deps.organize(async () => { await runPass(settings, pass); });
+        else await runPass(settings, pass);
         next = FOLLOW_UP_DELAY_MS;
       } catch (caught) {
         log(`check failed: ${caught instanceof Error ? caught.message : String(caught)}`);

@@ -1,0 +1,320 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import express from 'express';
+import request from 'supertest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createAgentMemoryRuntime } from '../agent-memory/runtime.js';
+import { createQuietCompaction } from '../event-stream/quiet-compaction.js';
+import { maintenanceHistory } from './history.js';
+import { compactAfter, learningInput, maintenanceOptions, MINUTE, parseLearning } from './policy.js';
+import { createIdleMaintenance } from './runtime.js';
+
+const project = { scope: 'project', projectId: 'path_test' };
+const globalTarget = { scope: 'global' };
+const model = { providerID: 'local', id: 'chat', window: 100_000, cacheLifetimeMs: MINUTE };
+const sessionID = 'ses_example';
+const phrase = 'Use Bun for the test suite';
+const proposal = { title: 'Test runner', type: 'preference', scope: 'project', body: phrase, evidence: phrase };
+const learning = { smartDreamingEnabled: true, agentMemoryToolEnabled: true };
+const compact = { idleCompactionEnabled: true };
+
+describe('idle policy', () => {
+  it('defaults to no background calls and requires the memory tool separately', () => {
+    expect(maintenanceOptions({})).toMatchObject({ learn: false, compact: false, limit: 6 });
+    expect(maintenanceOptions({ smartDreamingEnabled: true }).learn).toBe(false);
+    expect(() => maintenanceOptions({ idleMaintenanceDailyLimit: 25 })).toThrow();
+  });
+
+  it('uses the last window, savings, known cache lifetime and a safety margin', () => {
+    const delay = (tokens) => compactAfter(tokens, model, 15_000) / MINUTE;
+    expect([39_999, 40_000, 59_999, 60_000, 75_000, 85_000].map(delay)).toEqual([Infinity, 120, 120, 30, 10, 2]);
+    expect(compactAfter(50_000, model, 28_000)).toBe(Infinity);
+    expect(compactAfter(90_000, { ...model, window: null }, 15_000)).toBe(Infinity);
+    expect(compactAfter(90_000, { ...model, cacheLifetimeMs: 60 * MINUTE }, 15_000)).toBe(60.5 * MINUTE);
+  });
+
+  it('only uses new text and checks the model against the user, never its own output', () => {
+    const user = { type: 'user', text: phrase };
+    const idle = { type: 'idle', outcome: 'succeeded' };
+    const excluded = [
+      { ...user, files: [{}] }, { ...user, metadata: { source: 'workflow' } },
+      ...['senha de teste', 'MY_API_KEY=12345', 'bearer abcdefg', 'a@example.org', 'x'.repeat(4096)].map((text) => ({ type: 'user', text })),
+    ];
+    const assistant = { type: 'assistant', model, finish: 'stop', content: [
+      { type: 'reasoning', text: 'private' }, { type: 'tool', text: 'output' }, { type: 'text', text: 'All tests pass' },
+    ] };
+    expect(learningInput([idle, assistant, ...excluded, idle, user], 1)).toBeNull();
+    const input = learningInput([idle, assistant, user, ...excluded, idle, { type: 'user', text: 'older' }], 1);
+    expect(input.prompt).not.toMatch(/private|output|older|example\.org/);
+    expect(input.evidence).toEqual([phrase]);
+    expect(parseLearning(JSON.stringify(proposal), input.evidence)).toMatchObject({ body: phrase });
+    expect(parseLearning(JSON.stringify({ ...proposal, evidence: 'All tests pass' }), input.evidence)).toBeNull();
+    expect(() => parseLearning(JSON.stringify({ ...proposal, body: 'password: hunter2' }), input.evidence)).toThrow();
+    expect(parseLearning('null', input.evidence)).toBeNull();
+  });
+});
+
+describe('server maintenance', () => {
+  let root, memory, app, history, runtime, messages, session, settings, client, deps, notify;
+  const event = (type, data = {}) => runtime.observe({ type, data: { sessionID, ...data } });
+  const advance = async (minutes) => {
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(minutes * MINUTE);
+  };
+  const finishTurn = async (minutes = 30) => {
+    event('session.execution.succeeded');
+    await advance(minutes);
+  };
+  const read = async () => (await request(app).get('/api/idle-maintenance').expect(200)).body;
+  const status = async (expected) => {
+    let records;
+    await vi.waitFor(async () => {
+      records = await read();
+      expect(records.map((item) => item.status)).toEqual(expected);
+    }, { interval: 10 });
+    return records[0];
+  };
+  const post = (id, action) => request(app).post('/api/idle-maintenance/' + id + '/' + action).send({});
+  const createHistory = () => maintenanceHistory({ dataDir: root, memory, notify, memoryEnabled: async () => settings.agentMemoryToolEnabled === true });
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'oc-idle-'));
+    memory = createAgentMemoryRuntime({ fsPromises: fs, path, projectsDirPath: path.join(root, 'projects'), userConfigRoot: root });
+    session = { id: sessionID, location: { directory: root }, time: { idle: Date.now() }, model };
+    messages = [
+      { type: 'idle', outcome: 'succeeded', id: 'last', time: { created: Date.now() } },
+      { type: 'assistant', model, time: { completed: Date.now() }, finish: 'stop', content: [],
+        tokens: { input: 55_000, output: 500, reasoning: 500, cache: { write: 4000, read: 30_000 } } },
+      { type: 'user', text: phrase },
+    ];
+    settings = {};
+    client = {
+      session: { get: vi.fn(async () => session), compact: vi.fn(async () => {}), inbox: { list: vi.fn(async () => []) } },
+      message: { list: vi.fn(async ({ limit }) => ({ data: messages.slice(0, limit) })) },
+      config: { get: vi.fn(async () => []) },
+      shell: { list: vi.fn(async () => ({ data: [] })) },
+      credential: { list: vi.fn(async () => []) },
+      experimental: { generate: { text: vi.fn(async () => ({ text: JSON.stringify(proposal) })) } },
+    };
+    notify = vi.fn();
+    history = createHistory();
+    app = express();
+    history.registerRoutes(app);
+    deps = {
+      client: () => client, history, settings: async () => settings, trusted: async () => true,
+      quiet: createQuietCompaction({ client: () => client }), readModel: async () => model, idle: async () => true,
+      synced: () => true, isWarm: () => false, projectOf: async () => project.projectId, isLead: async () => false,
+      runInArchiveQueue: (_, run) => run(), readArchiveOverlay: async () => ({}),
+    };
+    runtime = createIdleMaintenance(deps);
+  });
+
+  afterEach(async () => {
+    runtime.stop();
+    vi.useRealTimers();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+
+  it('does nothing by default, never scans for sessions and forgets candidates on disconnect', async () => {
+    await finishTurn();
+    settings = { ...learning, ...compact };
+    await finishTurn(29);
+    runtime.clear();
+    await advance(60);
+    expect(client.session.get).not.toHaveBeenCalled();
+    expect(await read()).toEqual([]);
+  });
+
+  it.each(['untrusted', 'busy', 'lead', 'child', 'hidden', 'archived', 'interrupted', 'queued', 'active goal', 'running shell', 'compaction off', 'warm', 'short', 'unavailable'])(
+    'skips %s sessions', async (condition) => {
+      settings = compact;
+      if (condition === 'untrusted') deps.trusted = async () => false;
+      if (condition === 'busy') deps.idle = async () => false;
+      if (condition === 'lead') deps.isLead = async () => true;
+      if (condition === 'child') session.parentID = 'ses_parent';
+      if (condition === 'hidden') session.metadata = { hidden: true };
+      if (condition === 'archived') deps.readArchiveOverlay = async () => ({ [sessionID]: Date.now() });
+      if (condition === 'interrupted') messages[0].outcome = 'interrupted';
+      if (condition === 'active goal') session.metadata = { openchamber: { goal: { status: 'active' } } };
+      if (condition === 'running shell') client.shell.list.mockResolvedValue({ data: [{ status: 'running' }] });
+      if (condition === 'queued') client.session.inbox.list.mockResolvedValue([{}]);
+      if (condition === 'compaction off') client.config.get.mockResolvedValue([{ type: 'document', info: { compaction: { auto: false } } }]);
+      if (condition === 'warm') deps.isWarm = () => true;
+      if (condition === 'short') messages[1].tokens.input = 1;
+      if (condition === 'unavailable') client.session.get.mockRejectedValue(new Error('offline'));
+      await finishTurn(2);
+      expect(client.session.compact).not.toHaveBeenCalled();
+      expect(deps.quiet.isQuiet(sessionID)).toBe(false);
+      expect(await read()).toEqual([]);
+    });
+
+  it('waits for a cold cache, requests quiet native compaction and only credits its own completion', async () => {
+    settings = compact;
+    await finishTurn(1);
+    expect(client.session.compact).not.toHaveBeenCalled();
+    await advance(1);
+    await status(['requested']);
+    const { id, delivery } = client.session.compact.mock.calls[0][0];
+    expect(delivery).toBe('queue');
+    expect(deps.quiet.isQuiet(sessionID)).toBe(true);
+    event('session.compaction.started', { inputID: 'different' });
+    event('session.compaction.ended');
+    await status(['requested']);
+    event('session.compaction.started', { inputID: id });
+    event('session.compaction.ended');
+    await status(['done']);
+  });
+
+  it('forgets work on account changes and verifies the active credential independently', async () => {
+    settings = { ...learning, ...compact };
+    await finishTurn(10);
+    runtime.observe({ type: 'credential.switched', data: { integrationID: 'local', credentialID: 'personal' } });
+    await advance(30);
+    expect(client.session.get).not.toHaveBeenCalled();
+    messages[1].credentialID = 'work';
+    client.credential.list.mockResolvedValue([{ id: 'personal', active: true }, { id: 'work', active: false }]);
+    await finishTurn();
+    expect(client.credential.list).toHaveBeenCalled();
+    expect(client.experimental.generate.text).not.toHaveBeenCalled();
+    expect(client.session.compact).not.toHaveBeenCalled();
+  });
+
+  it('does not send local turns to a newly selected provider, with or without a switch marker', async () => {
+    settings = learning;
+    const local = [...messages];
+    await finishTurn(10);
+    event('session.execution.started');
+    session.model = { ...model, providerID: 'cloud' };
+    messages = [{ ...local[0], id: 'later' }, { ...local[1], model: session.model },
+      { type: 'user', text: 'Use descriptive names for migrations' }, ...local];
+    await finishTurn();
+    await status(['empty']);
+    const { prompt, model: selected } = client.experimental.generate.text.mock.calls[0][0];
+    expect(selected.providerID).toBe('cloud');
+    expect(prompt).not.toContain(phrase);
+    expect(prompt).toContain('Use descriptive names for migrations');
+    expect(learningInput([ ...messages.slice(0, 3), { type: 'model-switched' }, ...local ], 2).prompt).not.toContain(phrase);
+  });
+
+  it('rechecks project auto-compaction after acquiring the archive queue', async () => {
+    settings = compact;
+    deps.runInArchiveQueue = (_, run) => {
+      client.config.get.mockResolvedValue([{ type: 'document', info: { compaction: { auto: false } } }]);
+      return run();
+    };
+    await finishTurn(2);
+    expect(client.config.get).toHaveBeenCalledTimes(2);
+    expect(client.session.compact).not.toHaveBeenCalled();
+    expect(deps.quiet.isQuiet(sessionID)).toBe(false);
+    expect(await read()).toEqual([]);
+  });
+
+  it('restores normal notifications if admission fails', async () => {
+    settings = compact;
+    client.session.compact.mockRejectedValue(new Error('no'));
+    await finishTurn(2);
+    await status(['failed']);
+    expect(deps.quiet.isQuiet(sessionID)).toBe(false);
+  });
+
+  it('learns first, saves a new project memory with provenance, and undoes just that entry', async () => {
+    settings = { ...learning, ...compact, agentMemoryDreamingModel: 'local/small' };
+    await finishTurn(29);
+    expect(client.experimental.generate.text).not.toHaveBeenCalled();
+    await advance(1);
+    await status(['requested', 'saved']);
+    expect(client.experimental.generate.text.mock.calls[0][0].model.id).toBe('small');
+    const [entry] = (await memory.read(project)).entries;
+    expect(entry).toMatchObject({ sessionId: sessionID, title: proposal.title });
+    expect(notify).toHaveBeenCalledWith(project);
+    expect((await read())[1].saved).toEqual({ scope: 'project', title: proposal.title, body: phrase });
+    await post(entry.id, 'undo').expect(204);
+    expect((await memory.read(project)).entries).toEqual([]);
+    await post(entry.id, 'undo').expect(409);
+  });
+
+  it('never replaces existing facts or silently falls back to another provider', async () => {
+    settings = { ...learning, agentMemoryDreamingModel: 'other/small' };
+    await memory.create(project, { title: proposal.title, body: 'Use the local test wrapper' });
+    await finishTurn();
+    await status(['empty']);
+    expect(client.experimental.generate.text.mock.calls[0][0].model.providerID).toBe('local');
+    expect((await memory.read(project)).entries[0].body).toBe('Use the local test wrapper');
+  });
+
+  it('keeps global suggestions pending, requires JSON and preserves manual edits after approval', async () => {
+    settings = learning;
+    client.experimental.generate.text.mockResolvedValue({ text: JSON.stringify({ ...proposal, scope: 'global' }) });
+    await finishTurn();
+    const { id } = await status(['pending']);
+    expect((await memory.read(globalTarget)).entries).toEqual([]);
+    await request(app).post('/api/idle-maintenance/' + id + '/approve').expect(415);
+    settings = {};
+    expect(await read()).toEqual([]);
+    await post(id, 'approve').expect(409);
+    settings = learning;
+    await post(id, 'approve').expect(204);
+    expect((await memory.read(globalTarget)).entries).toHaveLength(1);
+    await advance(1);
+    await memory.update(globalTarget, id, { body: 'A manual edit' });
+    expect((await read())[0].saved).toBeUndefined();
+    await post(id, 'undo').expect(409);
+    expect((await memory.read(globalTarget)).entries[0].body).toBe('A manual edit');
+  });
+
+  it('recovers undo after a crash between the memory and history renames', async () => {
+    settings = learning;
+    const file = path.join(root, 'idle-maintenance.json');
+    const write = memory.learn;
+    let interrupted;
+    memory.learn = async (...args) => {
+      interrupted = await fs.readFile(file);
+      return write(...args);
+    };
+    await finishTurn();
+    const { id } = await status(['saved']);
+    await fs.writeFile(file, interrupted);
+    app = express();
+    createHistory().registerRoutes(app);
+    expect((await read())[0]).toMatchObject({ status: 'saved', saved: { body: phrase } });
+    await post(id, 'undo').expect(204);
+    expect((await memory.read(project)).entries).toEqual([]);
+  });
+
+  it('cancels a late result when the user returns, even when generation ignores abort', async () => {
+    settings = learning;
+    const pending = Promise.withResolvers();
+    client.experimental.generate.text.mockReturnValue(pending.promise);
+    await finishTurn();
+    await vi.waitFor(() => expect(client.experimental.generate.text).toHaveBeenCalled());
+    event('session.inbox.enqueued', { item: { type: 'user' } });
+    pending.resolve({ text: JSON.stringify(proposal) });
+    await status(['cancelled']);
+    expect((await memory.read(project)).entries).toEqual([]);
+  });
+
+  it('rechecks the latest turn at commit time', async () => {
+    settings = learning;
+    client.experimental.generate.text.mockImplementation(async () => {
+      messages[0].id = 'changed';
+      return { text: JSON.stringify(proposal) };
+    });
+    await finishTurn();
+    await status(['failed']);
+    expect((await memory.read(project)).entries).toEqual([]);
+  });
+
+  it('counts attempts once per turn, shares the budget and restores the rolling limit after restart', async () => {
+    settings = { ...learning, ...compact, idleMaintenanceDailyLimit: 1 };
+    await finishTurn();
+    await status(['saved']);
+    expect(client.session.compact).not.toHaveBeenCalled();
+    const restored = createHistory();
+    expect(await restored.reserve(sessionID, 'last', 'dream', 5)).toBeNull();
+    expect(await restored.reserve(sessionID, 'another', 'compact', 1)).toBeNull();
+    await advance(24 * 60);
+    expect(await restored.reserve(sessionID, 'another', 'compact', 1)).toBeTruthy();
+  });
+});

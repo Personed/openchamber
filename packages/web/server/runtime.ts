@@ -114,10 +114,10 @@ import { isSpaceDirectory } from './lib/spaces/dispatcher.js';
 import { createTrackerRegistry } from './lib/trackers/registry.js';
 import { createTrackerSessionStatus } from './lib/trackers/session-status.js';
 import { sourceControlProviderDescriptors } from './lib/source-control/provider-descriptors.js';
-import { measureMemoryIndex } from './lib/session-knowledge/runtime.js';
 import { createSessionContext, type LeadPools, type LeadResults } from './lib/session-lead/composition.js';
 import type { OverviewSources } from './lib/session-lead/overview.js';
-import { createMemoryDreaming, isMemorySyncReconciled } from './lib/agent-memory/dreaming.js';
+import { composeMemoryMaintenance } from './lib/idle-maintenance/composition.js';
+import { isMemorySyncReconciled } from './lib/agent-memory/dreaming.js';
 import { isAutoModel, JEV_BACKGROUND_TIMEOUT_MS } from './lib/routing/defaults.js';
 import { createMessageSearchRuntime } from './lib/message-search/runtime.js';
 import { applyOwnedArchiveState } from './lib/opencode/proxy.js';
@@ -183,7 +183,6 @@ import { ensureChatsDir, migrateLegacyUserDirs } from './lib/data-dir-migration.
 import { composeProjectStorage } from './lib/project-identity/project-storage.js';
 import { registerProjectIdentityRoutes } from './lib/project-identity/routes.js';
 import { createAgentMemoryActions } from './lib/agent-memory/actions.js';
-import { createMemoryProjectResolver } from './lib/agent-memory/project-resolution.js';
 import { createSpacesHost } from './lib/spaces/host.js';
 import { assertSessionMoveWriteAllowed, createOpenCodeMoveAccess, guardMoveWriteUrl, machineWorkExtension } from './lib/machine-work/extension.js';
 import { createMachineAccess } from './lib/machine-work/machine-access.js';
@@ -1926,40 +1925,28 @@ const emitSessionCreatedEvent = (event: SessionCreatedEvent) => {
     }
   }
 };
-const resolveMemoryProjectId = createMemoryProjectResolver({
-  listProjectPaths: async () => {
-    const settings = await readSettingsFromDiskMigrated().catch(() => null);
-    return (sanitizeProjects(settings?.projects || []) ?? []).map((project) => project.path);
+const emitAgentMemoryChangedEvent = ({ scope, projectId }: MemoryChangedEvent) =>
+  broadcastOpenChamberUiEvent({ type: 'openchamber:agent-memory-changed', properties: { scope, ...(projectId && { projectId }) } });
+const maintenance = composeMemoryMaintenance({
+  projects: {
+    listProjectPaths: async () => {
+      const settings = await readSettingsFromDiskMigrated().catch(() => null);
+      return (sanitizeProjects(settings?.projects || []) ?? []).map((project) => project.path);
+    },
+    resolvePrimaryWorktreeRoot,
+    managedProjectRoots: [...new Set([path.join(OPENCHAMBER_USER_CONFIG_ROOT, 'chats'), OPENCHAMBER_CHATS_DIR])],
   },
-  resolvePrimaryWorktreeRoot,
-  managedProjectRoots: [...new Set([path.join(OPENCHAMBER_USER_CONFIG_ROOT, 'chats'), OPENCHAMBER_CHATS_DIR])],
+  dataDir: OPENCHAMBER_DATA_DIR, agentMemoryRuntime, memoryEnabled: isAgentMemoryEnabled, notify: emitAgentMemoryChangedEvent,
+  settings: settingsRuntime, hub: globalMessageStreamHub, client: openCodeSessionClient, quiet: quietCompaction,
+  hiddenSessions, buildOpenCodeUrl, getOpenCodeAuthHeaders, resolveSessionDefaults, isAutoModel,
+  trusted: (directory) => openCodeTrust.isTrusted(directory), synced: () => isMemorySyncReconciled(accountSync.status()),
+  isLead: sessionLead.isLead, isWarm: sessionWarmingRuntime.isSessionWarm,
+  readArchiveOverlay: () => openChamberSessionService.archiveStore.getAll({ requireComplete: true }),
+  runInArchiveQueue: (id, work) => openChamberSessionService.sessionArchive.runForSession(id, work),
+  ready: () => isOpenCodeReady && !isShuttingDown && !isRestartingOpenCode && !isExternalOpenCode && !ENV_SKIP_OPENCODE_START,
+  desktopWork, sessionRuntime, messageQueueRuntime, autoReviewRuntime, sessionAssistRuntime, sessionGoalRuntime, workflowRuntime, scheduledTasksRuntime,
 });
-
-const emitAgentMemoryChangedEvent = (event: MemoryChangedEvent) => {
-  for (const client of uiOpenChamberEventClients) {
-    try {
-      const properties: MemoryChangedEvent = { scope: event.scope };
-      if (event.projectId) properties.projectId = event.projectId;
-      writeSseEvent(client, { type: 'openchamber:agent-memory-changed', properties });
-    } catch {
-      uiOpenChamberEventClients.delete(client);
-    }
-  }
-};
-
-const memoryDreaming = createMemoryDreaming({
-  agentMemoryRuntime,
-  readSettings: () => readSettingsFromDiskMigrated(),
-  resolveProjectId: (directory) => resolveMemoryProjectId(directory),
-  measureIndex: measureMemoryIndex,
-  hiddenSessions,
-  buildOpenCodeUrl,
-  getOpenCodeAuthHeaders,
-  emitMemoryChanged: emitAgentMemoryChangedEvent,
-  isDirectoryTrusted: (directory) => openCodeTrust.isTrusted(directory).catch(() => false),
-  resolveSessionDefaults,
-  isAutoModel, memorySyncReady: () => isMemorySyncReconciled(accountSync.status()),
-});
+const { resolveMemoryProjectId } = maintenance;
 const readModelCatalog = createModelCatalogReader({
   buildOpenCodeUrl,
   getOpenCodeAuthHeaders,
@@ -2192,7 +2179,7 @@ const { gracefulShutdown, trackServerConnections } = createGracefulShutdownRunti
   shutdownTimeoutMs: SHUTDOWN_TIMEOUT,
   getExitOnShutdown: () => exitOnShutdown,
   getIsShuttingDown: () => isShuttingDown,
-  setIsShuttingDown: (value) => { isShuttingDown = value; if (value) { watchRuntime.stop(); void accountSync.stop(); managedConfigRuntime?.stopPluginReloads(); closeMachinesRuntimes(); } },
+  setIsShuttingDown: (value) => { isShuttingDown = value; if (value) { maintenance.stop(); watchRuntime.stop(); void accountSync.stop(); managedConfigRuntime?.stopPluginReloads(); closeMachinesRuntimes(); } },
   syncToHmrState,
   openCodeWatcherRuntime,
   chatDirectoryCleanupRuntime,
@@ -2691,6 +2678,7 @@ async function main(options: WebUiServerOptions = {}) {
     logger: console,
   });
 
+  maintenance.registerRoutes(app);
   quietCompaction.registerRoutes(app);
   watchRuntime.registerRoutes(app);
   sessionIndexRuntime.registerRoutes(app);
@@ -2902,7 +2890,7 @@ async function main(options: WebUiServerOptions = {}) {
   } catch (error) {
     console.warn('[ScheduledTasks] Failed to start runtime:', (isRecord(error) && error.message) || error);
   }
-  memoryDreaming.start();
+  maintenance.start();
 
   void relayService.reconcile();
 

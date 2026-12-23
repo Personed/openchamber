@@ -7,6 +7,7 @@ import {
   SettingsCheckboxRow,
   SETTINGS_HELPER_CLASS,
 } from '@/components/sections/shared/SettingsSection';
+import { IdleMaintenanceSettings } from './IdleMaintenanceSettings';
 import { CompactionSettings } from './CompactionSettings';
 import { SessionTitleModelField } from './SessionTitleModelField';
 import { SessionWarmingCheckbox } from './SessionWarmingCheckbox';
@@ -542,6 +543,7 @@ export const SessionContextSettings: React.FC = () => {
   return (
     <>
       <CompactionSettings />
+      {isVSCode ? null : <IdleMaintenanceSettings />}
       <SettingsSection title={t('settings.openchamber.defaults.promptCacheTitle')}>
         {isVSCode ? <SessionWarmingCheckbox /> : <SessionWarmingModeField />}
       </SettingsSection>

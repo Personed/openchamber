@@ -1,3 +1,4 @@
+import { useUIStore } from '@/stores/useUIStore';
 import { getChatsRoot } from '@/lib/chatDirectories';
 import type { SettingsSearchItem } from './search';
 
@@ -43,5 +44,37 @@ export const SESSION_DEFAULTS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     titleKey: 'settings.openchamber.defaults.field.chatsDefaultAgent',
     keywords: ['chats', 'chat', 'agent', 'no project'],
     isAvailable: (ctx) => !ctx.isVSCode && getChatsRoot() !== null,
+  },
+  {
+    id: 'sessions.smart-dreaming',
+    page: 'sessions',
+    titleKey: 'settings.maintenance.dream',
+    descriptionKey: 'settings.maintenance.dreamInfo',
+    keywords: ['smart', 'dreaming', 'memory', 'idle', 'learn'],
+    isAvailable: (ctx) => !ctx.isVSCode && useUIStore.getState().agentMemoryFeatureAvailable,
+  },
+  {
+    id: 'sessions.idle-compaction',
+    page: 'sessions',
+    titleKey: 'settings.maintenance.compact',
+    descriptionKey: 'settings.maintenance.compactInfo',
+    keywords: ['smart', 'compact', 'context', 'idle', 'compaction'],
+    isAvailable: (ctx) => !ctx.isVSCode,
+  },
+  {
+    id: 'sessions.maintenance-limit',
+    page: 'sessions',
+    titleKey: 'settings.maintenance.limit',
+    descriptionKey: 'settings.maintenance.description',
+    keywords: ['daily', 'budget', 'maintenance', 'idle'],
+    isAvailable: (ctx) => !ctx.isVSCode,
+  },
+  {
+    id: 'sessions.maintenance-history',
+    page: 'sessions',
+    titleKey: 'settings.maintenance.title',
+    descriptionKey: 'gitView.history.title',
+    keywords: ['history', 'approve', 'undo', 'dreaming', 'maintenance'],
+    isAvailable: (ctx) => !ctx.isVSCode,
   },
 ];

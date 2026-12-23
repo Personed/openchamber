@@ -11,6 +11,8 @@ export type SessionGoalLimitSettings = {
 };
 
 export const sanitizeSessionLimitSettings = (candidate: SettingsDocument, result: SanitizedSettings) => {
+  const maintenanceLimit = z.number().int().min(1).max(24).safeParse(candidate.idleMaintenanceDailyLimit);
+  if (maintenanceLimit.success) result.idleMaintenanceDailyLimit = maintenanceLimit.data;
   if (isBoolean(candidate.sessionGoalEnabled)) {
     result.sessionGoalEnabled = candidate.sessionGoalEnabled;
   }

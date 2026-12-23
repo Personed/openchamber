@@ -27,7 +27,7 @@ In the OpenChamber terminal, list the copies and restore one into a new director
 
 ```sh
 ls -lt "$HOME/.project-backups"
-bun /app/deploy/vertra-106637dcf92f/backup.mjs restore ARCHIVE.tar.gz "$HOME/recovered"
+bun /app/deploy/vertra-0d3f7e8f6340/backup.mjs restore ARCHIVE.tar.gz "$HOME/recovered"
 ```
 
 ## Watch the service
