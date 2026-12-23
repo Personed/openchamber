@@ -8,7 +8,6 @@ const RECAP_VISIBILITY_DELAY_MS = 60 * 1000;
 export interface SessionAssistState {
   assist: SessionAssistPayload | null;
   visibleRecap: string | null;
-  suggestion: string | null;
   sessionKnown: boolean;
 }
 
@@ -16,7 +15,6 @@ export function useSessionAssistState(sessionId: string, directory?: string): Se
   const session = useSession(sessionId, directory);
   const status = useSessionStatus(sessionId, directory);
   const sessionRecapEnabled = useUIStore((state) => state.sessionRecapEnabled);
-  const sessionSuggestionEnabled = useUIStore((state) => state.sessionSuggestionEnabled);
 
   const isIdle = !status || status.type === 'idle';
   const assist = isIdle ? getCurrentSessionAssist(session) : null;
@@ -36,7 +34,6 @@ export function useSessionAssistState(sessionId: string, directory?: string): Se
   return {
     assist,
     visibleRecap: sessionRecapEnabled && assist && assist.recap && quietElapsed ? assist.recap : null,
-    suggestion: sessionSuggestionEnabled && assist && assist.suggestion ? assist.suggestion : null,
     sessionKnown: session !== undefined && session !== null,
   };
 }

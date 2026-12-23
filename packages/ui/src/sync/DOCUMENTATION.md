@@ -97,7 +97,7 @@ Ordinary sessions archive together per directory with one request and one reconc
 
 Metadata updates send a recursive merge patch, including explicit nulls for deleted keys, so another feature's nested siblings survive. Link changes send the operation to the server's write queue, where a fresh read determines the list; a display-only record read happens before the write so its failure cannot report a link that already landed.
 
-Pin edits, fork pin repair and goal edits are the only conditional metadata writes: they send the record the edit was computed from and retry against the current record after a conflict. A pin list is replaced whole, and a goal edit applies only to the goal the dialog showed, so a goal that completed or was replaced meanwhile refuses the edit at the write. A goal edit takes the conditional route only when the server confirmed the goal on the objective write, because the same server version makes that route tell the goal loop about the goal it wrote, as the plain merge route does. After an unconfirmed write (an older server, a failed objective write, VS Code without the objective route) the edit decides on its read and takes the plain merge. Every other edit stays on the plain merge route. When an older server lacks the conditional route, a pin edit falls back to the plain merge; fork repair does not, because its replacement list could erase a concurrent pin. Pin edits carry the runtime they started on and stop, without retry or fallback, once the user switches servers. A UI fork is selected only after inheritance, including pin repair, has finished.
+Pin edits, fork pin repair, suggestion dismissal and goal edits use conditional metadata writes. They send the record the edit was computed from and retry against the current record after a conflict. Dismissing a suggestion requires a match on the reply and generation time so a delayed request cannot remove a newer prompt. A pin list is replaced whole, and a goal edit applies only to the goal the dialog showed, so a goal that completed or was replaced meanwhile refuses the edit at the write. A goal edit takes the conditional route only when the server confirmed the goal on the objective write, because the same server version makes that route tell the goal loop about the goal it wrote, as the plain merge route does. After an unconfirmed write (an older server, a failed objective write, VS Code without the objective route) the edit decides on its read and takes the plain merge. Every other edit stays on the plain merge route. When an older server lacks the conditional route, a pin edit falls back to the plain merge. Fork repair and suggestion dismissal require the conditional route to preserve concurrent changes. Pin edits carry the runtime they started on and stop, without retry or fallback, once the user switches servers. A UI fork is selected only after inheritance, including pin repair, has finished.
 
 ### Why workbook decompression uses a Bun-specific path and not Blob workers everywhere
 
@@ -532,8 +532,8 @@ checks again at that moment and keeps the location while the directory is
 selected again, shown in a side panel, has a busy or retrying session, a
 pending permission or form, a recap and suggestion the server is still to
 write, or a running background command; a busy directory is re-checked at its
-own delay until it settles or is selected. The server writes a session's recap
-a minute after its turn ends and reads the session's directory to do it, so a
+own delay until it settles or is selected. The server reads the session's directory
+after three seconds of quiet for a suggestion or a minute for a recap alone, so a
 chat left right after an answer would be started again by that read. The
 server announces both ends of that wait (`openchamber.session-assist`,
 `pending-session-assists.ts`), whether the assist was written, skipped, failed

@@ -90,7 +90,8 @@ const getSessionAssistTargets = () => {
   };
 };
 
-const IDLE_QUIET_MS = 60_000;
+const SUGGESTION_QUIET_MS = 3_000;
+const RECAP_QUIET_MS = 60_000;
 const RECAP_CHAR_LIMIT = 320;
 const SUGGESTION_CHAR_LIMIT = 500;
 const FETCH_TIMEOUT_MS = 5_000;
@@ -163,7 +164,7 @@ export const createSessionAssistRuntime = ({
   getOpenCodeAuthHeaders,
   getSmallModelService,
   getTargets = getSessionAssistTargets,
-  quietMs = IDLE_QUIET_MS,
+  quietMs,
   persistSessionAssist = null,
   isSessionArchived = async () => false,
   evaluateTurn = null,
@@ -348,17 +349,16 @@ export const createSessionAssistRuntime = ({
 
   const armTimer = (sessionId: string, directory: string, armedAt: number, allowed: AssistTargets) => {
     clearTimer(sessionId);
+    const delay = quietMs ?? (allowed.suggestion ? SUGGESTION_QUIET_MS : RECAP_QUIET_MS);
     const timer = setTimeout(() => {
       timers.delete(sessionId);
       startGeneration(sessionId, directory, armedAt, allowed);
       announce(sessionId);
-    }, quietMs);
+    }, Math.max(0, armedAt + delay - Date.now()));
     timer.unref?.();
     timers.set(sessionId, { timer, armedAt });
     announce(sessionId, directory);
   };
-
-  const ALL_FIELDS = { recap: true, suggestion: true };
 
   const onTurnEnd = (sessionId: string, directory: string, notificationReplyId: string | undefined) => {
     clearTimer(sessionId);
@@ -376,7 +376,7 @@ export const createSessionAssistRuntime = ({
       if (!classify) return;
     }
     if (!evaluateTurn) {
-      if (hasAssist) armTimer(sessionId, directory, armedAt, ALL_FIELDS);
+      if (hasAssist) armTimer(sessionId, directory, armedAt, enabled);
       return;
     }
     const gate = { armedAt };
@@ -396,7 +396,10 @@ export const createSessionAssistRuntime = ({
       .then((allowed) => {
         if (stopped || gates.get(sessionId) !== gate) return;
         gates.delete(sessionId);
-        const fields = allowed ?? ALL_FIELDS;
+        const fields = {
+          recap: enabled.recap && allowed?.recap !== false,
+          suggestion: enabled.suggestion && allowed?.suggestion !== false,
+        };
         if (fields.recap || fields.suggestion) armTimer(sessionId, directory, armedAt, fields);
         announce(sessionId);
         return;

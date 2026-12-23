@@ -64,10 +64,10 @@ The hint shows once you've been quiet for 10 minutes after the turn, so it stays
 
 ## Recap and next-message suggestion
 
-After the agent finishes and the session stays quiet for a minute, OpenChamber can write two things with your Small Model (see [Providers, Models & Agents](/providers/)):
+After the agent finishes, OpenChamber can ask your [Small Model](/providers/) for a recap and a suggestion. It waits for three seconds of inactivity if it requests a suggestion or one minute if it only needs a recap.
 
 - **Recap:** a short reminder of what was done and where things stand, shown under the last reply and in the session's tooltip in the sidebar
-- **Suggestion:** the next message you'd probably send, as a row at the top of the composer; click it to put the text in the composer, it never sends by itself
+- **Suggestion** — The next message appears in the empty composer. Press the right arrow or click the arrow button to edit it before sending. On mobile, open the field and tap the check mark. Type your own message to ignore the suggestion or select × to dismiss it.
 
 With Jev available, OpenChamber first asks it whether the turn needs them. A plain "thanks, that's it" after real work still gets a recap, but a suggestion is skipped when nothing is left to do, and the Small Model isn't called at all when neither is useful. Without Jev both are generated after every turn, as before.
 

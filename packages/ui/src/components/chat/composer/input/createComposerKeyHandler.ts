@@ -1,3 +1,4 @@
+import type { ComposerSuggestion } from './useComposerSuggestion';
 import type { useComposerSubmission } from './useComposerSubmission';
 import type { useComposerSessionScope } from './useComposerSessionScope';
 import type { useComposerSessionLifecycle } from './useComposerSessionLifecycle';
@@ -22,6 +23,7 @@ import { eventMatchesShortcut, getEffectiveShortcutCombo, normalizeCombo } from 
 import { getMarkdownAutoPairEdit, getOrderedListContinuationEdit } from '../../composer/text';
 
 type Dependencies = {
+    suggestion: ComposerSuggestion | null;
     largePasteState: Pick<ReturnType<typeof useComposerLargePasteState>, 'largeTextPasteGesture'>;
     editorState: Pick<ReturnType<typeof useComposerEditorState>, 'composerRef'>;
     draftText: Pick<ReturnType<typeof useComposerDraftText>, 'setInputMode' | 'composerText'>;
@@ -42,7 +44,7 @@ type Dependencies = {
 export function createComposerKeyHandler({
     largePasteState, editorState, draftText, autocompleteState, preferences, expansion, mobileActions,
     sessionScope, sessionLifecycle, editorActions, queueState, queueActions, draftHistory,
-    sendAvailability, submission,
+    sendAvailability, submission, suggestion,
 }: Dependencies) {
     const { largeTextPasteGesture } = largePasteState;
     const { composerRef } = editorState;
@@ -162,6 +164,12 @@ export function createComposerKeyHandler({
         const isAnyAutocompleteOpen = activeAutocomplete !== null;
 
         if (inputMode === 'normal' && !isAnyAutocompleteOpen && !e.metaKey && !e.ctrlKey && !e.altKey) {
+            if (suggestion && e.key === suggestion.acceptKey && !message && !e.shiftKey && !e.repeat) {
+                e.preventDefault();
+                e.stopPropagation();
+                suggestion.apply();
+                return;
+            }
             const ta = composerRef.current;
             const selStart = ta?.getSelection().start ?? -1;
             const selEnd = ta?.getSelection().end ?? -1;
