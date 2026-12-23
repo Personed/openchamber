@@ -719,8 +719,8 @@ const updateSessionMetadataWith = async (sessionID: string, decide: MetadataDeci
   }
   return result;
 };
-
 const sessionRuntime = createSessionRuntime({
+  restartStorage: process.env.OPENCHAMBER_VERTRA === '1' ? { directory: OPENCHAMBER_DATA_DIR, isManaged: () => !isExternalOpenCode && !ENV_SKIP_OPENCODE_START } : undefined,
   writeSseEvent, onWorkChanged: () => desktopWork.changed(),
   getNotificationClients: () => uiNotificationClients,
   broadcastEvent: broadcastGlobalUiEvent,
@@ -728,7 +728,6 @@ const sessionRuntime = createSessionRuntime({
   buildOpenCodeUrl: (...args) => buildOpenCodeUrl(...args),
   getOpenCodeAuthHeaders: () => getOpenCodeAuthHeaders(),
 });
-
 const getActiveSessionCount = () => sessionRuntime.getActiveSessionCount();
 
 const getUpstreamStallTimeoutMs = () => (
@@ -1347,6 +1346,7 @@ const { sharePages: sharePagesRuntime, receivedPages: receivedPagesRuntime } = s
 globalMessageStreamHub.subscribeStatus((status) => {
   if (status?.type !== 'connect') return;
   void workflowRuntime.deliverPending();
+  sessionRuntime.recoverAfterBoot();
   void workflowRuntime.resumeInterrupted();
   poolRuntime.wake();
   void sharePagesRuntime.poll();

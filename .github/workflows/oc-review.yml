@@ -12,15 +12,14 @@ concurrency:
   group: pr-checks-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
-# Six independent jobs on their own Blacksmith runners (same image as
-# ubuntu-24.04, faster CPUs, colocated cache; the Blacksmith GitHub App is
-# installed on the openchamber org). None of them reads another's output: the
+# Forks use hosted Ubuntu runners. The Blacksmith app belongs to the
+# openchamber organization. Each job starts from the checkout. The
 # tests and type-check need only what `bun install` prepares (postinstall
 # builds the SDK and the built-in extensions), so the wall time is the slowest
 # job, not the sum.
 jobs:
   type-check:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ${{ github.repository == 'openchamber/openchamber' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -33,7 +32,7 @@ jobs:
         run: bun run type-check
 
   lint:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ${{ github.repository == 'openchamber/openchamber' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -55,7 +54,7 @@ jobs:
   # is the base. Manual triage verification checks only the candidate's delta
   # from the merge base; other manual runs compare directly with origin/main.
   changed-gate:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ${{ github.repository == 'openchamber/openchamber' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,6 +66,8 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
       - name: Dead code
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
         run: bun run dead-code
       - name: Ratchet and file size
         run: |
@@ -78,17 +79,17 @@ jobs:
           node scripts/check-changed.mjs "$@" --ratchet-only
 
   # The scenarios of the behavior net that the pull request's files can break
-  # (scripts/verify/DOCUMENTATION.md), in four parts so a wide change still
+  # (scripts/verify/DOCUMENTATION.md), in smaller parts on hosted Ubuntu so a wide change
   # finishes in minutes. A change that selects nothing starts no stand. Not a
   # required check: a scenario that fails and then passes is reported as flaky.
   behavior-net:
-    name: behavior-net (${{ matrix.part }}/4)
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    name: behavior-net (${{ matrix.part }}/${{ strategy.job-total }})
+    runs-on: ${{ github.repository == 'openchamber/openchamber' && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: ${{ fromJSON(github.repository == 'openchamber/openchamber' && '[1,2,3,4]' || '[1,2,3,4,5,6,7,8,9,10,11,12]') }}
     steps:
       # A pull request is checked out as its merge commit, whose first parent
       # is the base. A run started by hand plays the whole net: on main, or a
@@ -103,7 +104,18 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
       - name: Play the scenarios
-        run: bun run verify -- ${{ github.event_name == 'pull_request' && '--changed --base HEAD^1' || '' }} --retry-failed --shard ${{ matrix.part }}/4
+        shell: bash
+        run: |
+          args=(${{ github.event_name == 'pull_request' && '--changed --base HEAD^1' || '' }} --retry-failed --shard ${{ matrix.part }}/${{ strategy.job-total }})
+          log="$RUNNER_TEMP/browser-boot.log"
+          bun run verify -- "${args[@]}" 2>&1 | tee "$log" || {
+            status=${PIPESTATUS[0]}
+            if [[ $status != 2 ]] || ! grep -Fxq '[verify] Chrome did not open its debugging port' "$log"; then
+              exit 1
+            fi
+            echo "::warning::Chrome did not start. Retrying once with a fresh profile."
+            bun run verify -- "${args[@]}"
+          }
       - name: Keep the failures, also of a scenario that passed when played again
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -117,7 +129,7 @@ jobs:
           retention-days: 7
 
   tests:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ${{ github.repository == 'openchamber/openchamber' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -138,7 +150,7 @@ jobs:
   # build's memory ceiling. The packages whose `build` is only a type-check (`tsc -b`)
   # (ui) or a no-op (electron) are covered by the type-check job.
   build:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ${{ github.repository == 'openchamber/openchamber' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0

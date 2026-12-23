@@ -9,7 +9,7 @@ import { createNodeWorkflowAgents } from '../node-self/workflow-agents.js';
 import { createDispatchOutboxStore } from '../node-self/outbox.js';
 import { OpenChamberControlError } from '../openchamber-control/error.js';
 import { readAgentOptions } from './agent-call.js';
-import { createLimiter } from './limiter.js';
+import { createLimiter, createRunLimiterFactory } from './limiter.js';
 import { createWorkflowAgentRouter } from './machine-agents.js';
 import { createWorkflowRuntime } from './runtime.js';
 import { createWorkflowRunStore } from './store.js';
@@ -234,6 +234,37 @@ describe('workflow agent router', () => {
     const remote = router.start({ directory: KEY, parentSessionId: null, runId: 'wf_run0000000001', agentKey: 'key1', requestId: 'start1', title: 'Remote', text: 'go', signal: neverAborted(), onSession: () => undefined });
     await expect(remote).rejects.toThrow(/turned off/);
     expect(machine.calls.filter((call) => call.action === 'workflow-agent.start')).toHaveLength(1);
+  });
+
+  it('shares memory across local runs, releases queued agents as pressure drops and skips cancelled work', async () => {
+    vi.useFakeTimers();
+    try {
+      let free = 650;
+      const forRun = createRunLimiterFactory(8, () => free);
+      const first = forRun();
+      const second = forRun();
+      const { signal } = new AbortController();
+      const home = await first.acquire(signal);
+      const machine = await second.acquire(signal, NODE.id);
+      const cancel = new AbortController();
+      const cancelled = second.acquire(cancel.signal);
+      cancel.abort();
+      await expect(cancelled).rejects.toThrow();
+      let granted = 0;
+      const pending = second.acquire(signal).then((release) => { granted++; return release; });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(granted).toBe(0);
+      free = 1500;
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(granted).toBe(1);
+      const release = await pending;
+      machine();
+      home();
+      release();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('releases a busy machine permit before retry and keeps other targets independent', async () => {

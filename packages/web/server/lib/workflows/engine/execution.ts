@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { agentDirectory, seedCallNames } from '../agent-call.js';
 import { WORKFLOW_PARKED } from '../agent-session.js';
 import type { Ending, Execution, WorkflowCallActivity, WorkflowCallWork, WorkflowRuntimeOptions } from '../contracts.js';
-import { createLimiter } from '../limiter.js';
+import { createRunLimiterFactory } from '../limiter.js';
 import { runWorkflowSandbox } from '../sandbox.js';
 import type { WorkflowScript } from '../script.js';
 import type { WorkflowAgentCall, WorkflowAskCall, WorkflowReplyCall, WorkflowReplyResult, WorkflowStepReport } from '../sandbox.js';
@@ -61,6 +61,7 @@ const stepJournal = (run: WorkflowRun) => Object.fromEntries(
 );
 
 export const createExecutionEngine = (options: ExecutionEngineOptions) => {
+  const limiterForRun = createRunLimiterFactory(options.maxConcurrentAgents);
   const { store, active, agentSessions, questions, runAgent, reply, persist, withRollback, announce, log, settleRun, deliverReport, now, pid, onWorkChanged } = options;
   let reportsInFlight = 0;
 
@@ -234,7 +235,7 @@ export const createExecutionEngine = (options: ExecutionEngineOptions) => {
     const execution: Execution = {
       round: run.round ? createRoundQueue(run, persist) : undefined,
       controller: new AbortController(),
-      limiter: createLimiter(options.maxConcurrentAgents),
+      limiter: limiterForRun(),
       sessions: new Set(),
       inflight: new Set(),
       runnable: true,

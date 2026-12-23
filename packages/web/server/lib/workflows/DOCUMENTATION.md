@@ -1203,6 +1203,14 @@ A script with a loop must not be able to spend a subscription in a minute, so
 an ordinary run works at most 8 agents at once and starts at most 200 across
 its attempts.
 
+In the single Vertra process, workflows share a FIFO for local agents. Each
+admission measures the container's remaining memory, reserves 384 MiB for
+other work and budgets 320 MiB per agent, with one to four permits. A queued
+run checks again every two seconds while more memory could admit another
+agent. A falling limit leaves running agents alone. Remote targets retain
+their separate per-run limits because their agents consume another machine's
+memory.
+
 An inline, local, session-owned proposal may supply `roundPlan` with one to
 eight groups of at most 200 globally unique job IDs each. A group is one
 assignment or `{ parts: [...] }` with up to four assignments sharing the
