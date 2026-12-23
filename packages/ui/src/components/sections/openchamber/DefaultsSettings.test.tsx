@@ -198,6 +198,7 @@ mock.module('@/components/sections/shared/SettingsSection', () => ({
   ),
   SETTINGS_HELPER_CLASS: '',
   SETTINGS_NUMBER_UNIT_CLASS: '',
+  SETTINGS_NUMBER_INPUT_CLASS: '',
   SETTINGS_SELECT_ROW_TRIGGER_CLASS: '',
   SETTINGS_OPTION_STACK_CLASS: '',
   SettingsChipGroup: () => null,

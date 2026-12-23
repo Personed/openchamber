@@ -89,7 +89,7 @@ const activeSchema = z.record(z.string(), z.unknown());
 const compactionsSchema = z.array(z.object({ type: z.string(), id: z.string().optional(), status: z.string().optional() }).passthrough());
 const sessionStateSchema = z.object({ revert: z.unknown().optional(), time: z.object({ archived: z.number().nullish() }).optional() });
 
-const sleepLifetime = (model: LeadModel | null) => {
+export const sleepLifetime = (model: LeadModel | null) => {
   if (model?.cacheLifetimeMs) return model.cacheLifetimeMs;
   const isClaude = model !== null && (model.providerID === 'claude-agent' || [model.id, model.family, model.modelID].some((name) => name?.includes('claude')));
   return isClaude ? CLAUDE_CACHE_LIFETIME_MS : DEFAULT_CACHE_LIFETIME_MS;

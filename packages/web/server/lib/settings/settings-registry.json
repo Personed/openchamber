@@ -207,6 +207,15 @@
     "agentMemoryToolEnabled": {
       "scope": "instance"
     },
+    "smartDreamingEnabled": {
+      "scope": "instance"
+    },
+    "idleCompactionEnabled": {
+      "scope": "instance"
+    },
+    "idleMaintenanceDailyLimit": {
+      "scope": "instance"
+    },
     "agentMemoryDreamingEnabled": {
       "scope": "instance"
     },
