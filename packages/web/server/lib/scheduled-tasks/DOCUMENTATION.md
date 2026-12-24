@@ -145,6 +145,11 @@ an unclaimed slot inside the five-second slack window only if it is strictly in
 the future when the project task list is loaded. A slow owner check on another
 task cannot make that slot count as downtime.
 
+An edit can add a second time while the first is due and still waiting for
+its timer. The timer identifies the armed time. `unstartedRunAt` checks it
+against the saved schedule, so adding a time keeps the current occurrence
+and removing it cancels that occurrence.
+
 ### Why a task timer wakes every minute
 
 A Node timer counts time on a clock that stops while the machine sleeps, so a
@@ -222,7 +227,12 @@ started with lost the edit and recreated the deleted task, so `consume` turns of
 the stored task, and only while it still names the same time. A task moved to
 another time keeps that time armed, and a deleted one stays deleted. The write's
 `guard` refuses when the definition changed after the read, and `consume` reads
-it again.
+it again. Another save can land between consumption and the outcome write.
+Each outcome attempt resolves the next time under the project write lock.
+An unchanged schedule keeps the finish time as its reference so crossing a
+cron boundary while waiting for the lock cannot drop a run. An edited schedule
+uses the time of the write. A save can still carry the previous `nextRunAt`
+until its scheduler syncs, so that value alone cannot establish a new occurrence.
 
 ### Why target discovery caches directory membership and not each session
 
@@ -369,8 +379,16 @@ in shared project config under the project write lock:
 
 - Writes `state.lastScheduledFor` to the armed `nextRunAt` timestamp and advances
   `state.nextRunAt` to the following occurrence.
-- A second instance that loses the claim skips session creation and reschedules
-  from the winner's persisted `nextRunAt`.
+- Each timer keeps the schedule and time that armed it across minute checks and
+  queueing. A session record can refresh the cached task without changing that
+  timer. Both execution paths check the schedule and target under the lock.
+  After an edit the losing server follows the new schedule. A delivery retry
+  or a folder wait has its own timer and cannot serve as a regular occurrence.
+- Recovery of a timed-out admission requires the stored retry for the same due
+  time and attempt. A successful admission clears it but keeps `lastScheduledFor`.
+  A failed admission releases `lastScheduledFor` before retrying, so a second
+  server must also check that its attempt follows the stored attempt. Otherwise
+  both servers can spend the same attempt and start separate retry loops.
 - Project config writes also take a cross-process `.json.lock` file so the
   read-modify-write is serialized across processes, not only within one process.
 - `syncAllProjects` (startup and every full resync) syncs each registered
