@@ -54,9 +54,6 @@ jobs:
             mkdir -p "$RUNNER_TEMP/frames"
             cp "$dir/before.png" "$RUNNER_TEMP/frames/$mode.png"
             echo ""
-            echo "::group::Rendered synthetic history ($mode)"
-            base64 -w 2048 "$dir/before.png" | sed "s/^/frame-$mode /"
-            echo "::endgroup::"
           }
           scene=tools/react-lab/scenes/maintenance-review.jsx
           sed "s/theme: 'dark'/theme: 'light'/; s/760, 890/360, 1100/" "$scene" > tools/react-lab/scenes/maintenance-narrow.jsx

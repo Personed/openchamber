@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { SessionMessageInfo } from '@opencode/client';
 import type { JsonObject } from '../event-stream/contracts.js';
-import { isJsonObject } from '../event-stream/guards.js';
+import { isJsonObject, isString } from '../event-stream/guards.js';
 
 type Answer = Extract<SessionMessageInfo, { type: 'assistant' }>;
 
@@ -42,7 +42,7 @@ export function contextMeasurements(record: (run: string, tokens: number) => Pro
     if (!sample) return;
     if (type === 'session.step.started') {
       const model = data.model;
-      if (!sample.step && typeof data.assistantMessageID === 'string' && data.assistantMessageID
+      if (!sample.step && isString(data.assistantMessageID) && data.assistantMessageID
         && isJsonObject(model) && model.providerID === sample.providerID && model.id === sample.modelID) {
         sample.step = data.assistantMessageID;
       } else samples.delete(session);
