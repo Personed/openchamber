@@ -6,6 +6,7 @@ import type { QuietCompaction } from '../event-stream/quiet-compaction.js';
 import { archivedWithOverlay } from '../session-index/index.js';
 import { isRecord, isString } from '../shared/guards.js';
 import type { JsonValue } from '../event-stream/contracts.js';
+import { isJsonObject } from '../event-stream/guards.js';
 import { createMessageId } from '../dispatch-results/message.js';
 import { compactAfter, LEARN_AFTER, learningInput, maintenanceOptions, MINUTE, parseLearning } from './policy.js';
 import { contextMeasurements, contextSize, recentGrowth } from './measurement.js';
@@ -52,7 +53,7 @@ function lastAnswer(messages: SessionMessageInfo[]) {
 
 export function createIdleMaintenance(deps: Dependencies) {
   const candidates = new Map<string, Candidate>();
-  const pending = new Map<string, { id: string; input: string; started: boolean; expires: number; modelID: string; providerID: string }>();
+  const pending = new Map<string, { id: string; input: string; started: boolean; expires: number; sample?: { modelID: string; providerID: string } }>();
   const { history, quiet } = deps;
   const measurements = contextMeasurements(history.measure);
   const options = async () => maintenanceOptions(await deps.settings());
@@ -174,7 +175,7 @@ export function createIdleMaintenance(deps: Dependencies) {
         }
         pending.set(sessionID, {
           id: run, input: id, started: false, expires: Date.now() + 30 * MINUTE,
-          modelID: model.id, providerID: model.providerID,
+          sample: { modelID: model.id, providerID: model.providerID },
         });
         try {
           await client.session.compact({ sessionID, id, delivery: 'queue' }, request());
@@ -218,7 +219,7 @@ export function createIdleMaintenance(deps: Dependencies) {
   };
 
   const observe = (payload: JsonValue) => {
-    if (stopped || !isRecord(payload) || !isRecord(payload.data)) return;
+    if (stopped || !isJsonObject(payload) || !isJsonObject(payload.data)) return;
     const { type, data } = payload;
     if (type === 'credential.switched' || type === 'credential.updated' || type === 'provider.updated' || type === 'config.updated') {
       clear();
@@ -233,7 +234,7 @@ export function createIdleMaintenance(deps: Dependencies) {
       else if (task && (data.inputID == null ? task.started : data.inputID === task.input)) {
         pending.delete(id);
         const done = type === 'session.compaction.ended';
-        if (done) measurements.watch(id, { run: task.id, modelID: task.modelID, providerID: task.providerID });
+        if (done && task.sample) measurements.watch(id, { run: task.id, ...task.sample });
         void history.finish(task.id, done ? 'done' : 'failed').catch(() => {});
       }
       return;
@@ -266,6 +267,7 @@ export function createIdleMaintenance(deps: Dependencies) {
     checking?.abort();
     candidates.clear();
     measurements.clear();
+    for (const task of pending.values()) delete task.sample;
     clearTimeout(timer);
   };
   return {

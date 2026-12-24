@@ -56,6 +56,7 @@ describe('idle policy', () => {
     expect(() => parseLearning(JSON.stringify({ ...proposal, body: 'password: hunter2' }), input.evidence)).toThrow();
     expect(parseLearning('null', input.evidence)).toBeNull();
     expect(parseLearning(JSON.stringify({ ...proposal, body: phrase + '\nInvented detail' }), input.evidence)).toBeNull();
+    expect(parseLearning(JSON.stringify({ ...proposal, body: phrase + '\nuse Yarn' }), [phrase, 'Never use Yarn.'])).toBeNull();
   });
 });
 
@@ -183,13 +184,14 @@ describe('server maintenance', () => {
     expect((await read())[0].context.after).toBe(22_900);
   });
 
-  it.each(['step mismatch', 'provider', 'cache missing', 'revert', 'disconnect', 'compaction'])(
+  it.each(['step mismatch', 'provider', 'cache missing', 'revert', 'disconnect', 'compaction', 'credential switch during compaction'])(
     'does not attribute incomparable usage after %s', async (condition) => {
       settings = compact;
       await finishTurn(2);
       await status(['requested']);
       const { id } = client.session.compact.mock.calls[0][0];
       event('session.compaction.started', { inputID: id });
+      if (condition === 'credential switch during compaction') runtime.observe({ type: 'credential.switched', data: {} });
       event('session.compaction.ended');
       if (condition === 'revert') event('session.revert.staged');
       if (condition === 'disconnect') runtime.clear();
@@ -309,7 +311,11 @@ describe('server maintenance', () => {
     expect(added).not.toHaveProperty('signature');
     expect(added).not.toHaveProperty('extension');
     expect((await memory.read(project)).entries).toEqual([expect.objectContaining({ id: original.id, body })]);
-    expect(await fs.readFile(path.join(root, 'idle-maintenance.json'), 'utf8')).not.toContain(phrase);
+    const file = path.join(root, 'idle-maintenance.json');
+    const oldVersion = JSON.parse(await fs.readFile(file, 'utf8')).map(({ id, at, sessionId, turnId, kind, status, target }) =>
+      ({ id, at, sessionId, turnId, kind, status, target }));
+    await fs.writeFile(file, JSON.stringify(oldVersion));
+    expect(await fs.readFile(path.join(root, 'idle-maintenance-details.json'), 'utf8')).not.toContain(phrase);
     app = express();
     createHistory().registerRoutes(app);
     await post(first.id, 'undo').expect(409);
