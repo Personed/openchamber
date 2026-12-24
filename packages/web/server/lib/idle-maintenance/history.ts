@@ -60,18 +60,18 @@ export function maintenanceHistory(options: {
     await writeJsonAtomic(fs, metadata, JSON.stringify(observations.parse(entries)), 'pinned', 0o600);
     await writeJsonAtomic(fs, file, JSON.stringify(legacyJournal.parse(entries)), 'pinned', 0o600);
   };
-  const readFile = async (name: string): Promise<unknown> => {
+  const readFile = async <T>(name: string, schema: z.ZodType<T>): Promise<T> => {
     try {
-      return JSON.parse(await fs.readFile(name, 'utf8'));
+      return schema.parse(JSON.parse(await fs.readFile(name, 'utf8')));
     } catch (error) {
-      if (isRecord(error) && error.code === 'ENOENT') return [];
+      if (isRecord(error) && error.code === 'ENOENT') return schema.parse([]);
       throw error;
     }
   };
   const read = async (): Promise<History> => {
-    const [journal, extra] = await Promise.all([readFile(file), readFile(metadata)]);
-    const byId = new Map(observations.parse(extra).map((item) => [item.id, item]));
-    const entries = legacyJournal.parse(journal).map((item) => ({ ...item, ...byId.get(item.id) }));
+    const [journal, extra] = await Promise.all([readFile(file, legacyJournal), readFile(metadata, observations)]);
+    const byId = new Map(extra.map((item) => [item.id, item]));
+    const entries = journal.map((item) => ({ ...item, ...byId.get(item.id) }));
     for (const run of entries) {
       if (!run.target || (run.status !== 'saving' && run.status !== 'undoing')) continue;
       const document = await options.memory.readSyncEntries(run.target);
