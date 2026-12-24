@@ -62,6 +62,10 @@ const publicHealthSchema = z.object({
 });
 
 export const registerHealthRoute = ({ app, getHealthSnapshot, resolveServerId, openchamberVersion, runtimeName, compatibility = {}, getCompatibility = () => compatibility, isLocalPeer }: HealthRouteDependencies) => {
+  const revision = process.env.OPENCHAMBER_VERTRA_REVISION;
+  const release = process.env.OPENCHAMBER_VERTRA === '1' && revision && /^[0-9a-f]{40}$/.test(revision)
+    ? { openchamberRevision: revision }
+    : {};
   app.get('/health', async (req, res) => {
     const serverId = await resolveServerId();
     const identity: Record<string, string> = {};
@@ -70,6 +74,7 @@ export const registerHealthRoute = ({ app, getHealthSnapshot, resolveServerId, o
       status: 'ok',
       timestamp: new Date().toISOString(),
       openchamberVersion,
+      ...release,
       runtime: runtimeName,
       compatibility: await getCompatibility(),
       ...identity,
