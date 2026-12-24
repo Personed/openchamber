@@ -10,7 +10,7 @@
     },
     "sdk": {
       "name": "@openchamber/sdk",
-      "version": "2.13.0",
+      "version": "2.13.1",
       "bin": {
         "openchamber-guest-bundle": "./scripts/bundle-guest.ts",
         "openchamber-guest-check": "./scripts/check-guest.ts",
@@ -21,7 +21,7 @@
     },
     "web": {
       "name": "@openchamber/web",
-      "version": "2.13.0",
+      "version": "2.13.1",
       "bin": {
         "openchamber": "./build/bin/cli.js",
       },

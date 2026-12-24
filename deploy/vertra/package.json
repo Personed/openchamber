@@ -1,6 +1,6 @@
 {
   "name": "openchamber-vertra-runtime",
-  "version": "2.13.0",
+  "version": "2.13.1",
   "private": true,
   "workspaces": ["web", "sdk"],
   "dependencies": {

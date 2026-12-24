@@ -5,6 +5,7 @@ import { assertRevertRestoresSafe, clearWithoutFileRestore, clearDescendantRever
 import { attachmentBasename, withMissingCitations } from "@/lib/attachmentIdentity"
 import { isAutoModel } from "@/lib/routing/autoModel"
 import { Binary } from "./binary"
+import { recordDirectoryRecoveryEvent } from "./directory-recovery-snapshots"
 import { dropSessionCaches } from "./session-cache"
 import { readForkMessages, updateSessionMetadataFromCurrent } from "./session-metadata-helpers"
 import { findLastCompletedTurnMessageId, forkAtTranscriptCut, readLastCompletedTurnCut, transcriptCutAfterMessage, transcriptCutForMessage } from "./transcript-cut"
@@ -781,6 +782,7 @@ function restorePermissionRequest(store: DirectoryStoreApi, sessionId: string, p
     if (result.found) return state
     const next = [...permissions]
     next.splice(result.index, 0, permission)
+    recordDirectoryRecoveryEvent(store, { type: "permission.asked", properties: permission })
     return { permission: { ...state.permission, [sessionId]: next } }
   })
 }
@@ -801,12 +803,12 @@ function isPermissionRequestNotFoundError(error: unknown): boolean {
   return /Permission(?:\.)?NotFoundError|Permission request not found/i.test(message)
 }
 
-function removePermissionRequestFromChildStores(sessionId: string, requestId: string): boolean {
+function removePermissionRequestFromChildStores(sessionId: string, requestId: string): void {
   const stores = _childStores
-  if (!stores || !sessionId || !requestId) return false
+  if (!stores || !sessionId || !requestId) return
 
-  let removed = false
   for (const [, store] of stores.children) {
+    recordDirectoryRecoveryEvent(store, { type: "permission.replied", properties: { sessionID: sessionId, requestID: requestId } })
     const current = store.getState().permission ?? {}
     const requests = current[sessionId]
     if (!requests?.length) continue
@@ -816,10 +818,7 @@ function removePermissionRequestFromChildStores(sessionId: string, requestId: st
     if (nextRequests.length) permission[sessionId] = nextRequests
     else delete permission[sessionId]
     store.setState({ permission })
-    removed = true
   }
-
-  return removed
 }
 
 function getRequestReplyDirectory(
