@@ -12,6 +12,7 @@ import { findThreatPattern } from './threat-patterns.js';
 import { resolveWriteTarget, withJsonTargets, writeJsonAtomic } from '../shared/atomic-json.js';
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { isMemoryRecord, isMemoryText, isMemoryTimestamp, isMemoryType } from './contracts.js';
 import type { MemoryDocument, MemoryEntry, MemoryRecord, MemoryScope, MemoryTarget, MemoryWriteInput } from './contracts.js';
 
@@ -332,17 +333,22 @@ export const createAgentMemoryRuntime = (deps: MemoryRuntimeDependencies) => {
     });
   };
 
-  const learn = async (target: MemoryTarget, value: MemoryEntry, current: () => Promise<boolean>) => {
+  const learn = async (target: MemoryTarget, value: MemoryEntry, current: () => Promise<boolean>, original?: MemoryEntry) => {
     const resolved = resolveTarget(target);
     return withMemoryWrite(resolved, async () => {
       const binding = await resolveWriteTarget(fsPromises, resolved.filePath);
       const { entries } = await readResolved({ ...resolved, filePath: binding }, true, true);
-      if (entries.some((item) => item.id === value.id)) return false;
-      if (findSupersededEntry(entries, value.title, value.body)) return false;
-      if (entries.length >= limitForScope(target.scope)) throw new Error('Memory is full');
+      const existing = entries.find((item) => item.id === value.id);
+      if (original) {
+        if (target.scope !== 'project' || !isDeepStrictEqual(existing, original) || original.flagged
+          || !value.body.startsWith(original.body + '\n') || value.body.length > MEMORY_BODY_MAX_LENGTH) return false;
+      } else {
+        if (existing || findSupersededEntry(entries, value.title, value.body)) return false;
+        if (entries.length >= limitForScope(target.scope)) throw new Error('Memory is full');
+      }
       const [entry] = sanitizeEntries([value], Date.now(), target.scope);
       if (!entry || entry.flagged) throw new Error('Unsafe memory');
-      await write({ ...resolved, filePath: binding }, [entry, ...entries], undefined, async () => {
+      await write({ ...resolved, filePath: binding }, [entry, ...entries.filter((item) => item.id !== entry.id)], undefined, async () => {
         if (!await current() || resolved.key !== resolveTarget(target).key || binding !== await resolveWriteTarget(fsPromises, resolved.filePath)) {
           throw new Error('Memory target changed');
         }
