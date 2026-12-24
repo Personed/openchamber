@@ -2,10 +2,13 @@ name: pr checks
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
   # Nothing runs these checks on a push to main, so a branch about to be merged
   # there is checked by hand first: gh workflow run "pr checks" --ref <branch>
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 # A new push to the same PR makes the older run pointless.
 concurrency:
@@ -22,6 +25,8 @@ jobs:
     runs-on: ${{ github.repository == 'openchamber/openchamber' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -35,6 +40,8 @@ jobs:
     runs-on: ${{ github.repository == 'openchamber/openchamber' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -58,6 +65,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -80,8 +88,8 @@ jobs:
 
   # The scenarios of the behavior net that the pull request's files can break
   # (scripts/verify/DOCUMENTATION.md), in smaller parts on hosted Ubuntu so a wide change
-  # finishes in minutes. A change that selects nothing starts no stand. Not a
-  # required check: a scenario that fails and then passes is reported as flaky.
+  # finishes in minutes. A change that selects nothing starts no stand. A
+  # scenario that fails and then passes is reported as flaky.
   behavior-net:
     name: behavior-net (${{ matrix.part }}/${{ strategy.job-total }})
     runs-on: ${{ github.repository == 'openchamber/openchamber' && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
@@ -96,6 +104,7 @@ jobs:
       # branch equal to it, a comparison would select nothing and pass.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 2
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -132,6 +141,8 @@ jobs:
     runs-on: ${{ github.repository == 'openchamber/openchamber' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -153,6 +164,8 @@ jobs:
     runs-on: ${{ github.repository == 'openchamber/openchamber' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -165,3 +178,17 @@ jobs:
         run: bun run --cwd packages/vscode build
       - name: Prepare mobile web assets
         run: bun run --cwd packages/mobile build:assets
+
+  # A stable name keeps every shard required when the matrix changes.
+  ci:
+    name: OpenChamber CI
+    needs: [type-check, lint, changed-gate, tests, build, behavior-net]
+    if: always()
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require every group to succeed
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: jq -e 'length == 6 and all(. == "success")' <<< "$RESULTS"

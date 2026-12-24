@@ -1,0 +1,39 @@
+name: Sync PR labels
+
+on:
+  workflow_run:
+    workflows: ['PR automation']
+    types: [completed]
+  push:
+    branches: [main]
+  # Conflicting pull requests cannot run pull_request checks.
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: openchamber-pr-labels
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'Personed/openchamber' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # The trigger is just a wake-up. Read current metadata from GitHub.
+      # Never check out a PR, load an artifact or restore a cache here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { syncLabels } = require('./.github/scripts/pr-automation.cjs');
+            await syncLabels(github, context.repo);

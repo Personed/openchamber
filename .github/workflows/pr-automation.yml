@@ -1,0 +1,45 @@
+name: PR automation
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, edited]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: pr-automation-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  inspect:
+    if: github.repository == 'Personed/openchamber'
+    name: ${{ matrix.task }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [pr-intake, pr-review, label-merge-conflict]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            scripts
+      - name: Test intake, review and conflict handling
+        if: matrix.task == 'pr-intake'
+        run: node --test scripts/pr-automation.test.mjs scripts/pr-checks.test.mjs
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          TASK: ${{ matrix.task }}
+        with:
+          script: |
+            const { inspect } = require('./.github/scripts/pr-automation.cjs');
+            const result = await inspect(github, context.repo, context.payload.pull_request.number);
+            if (!result) return core.notice('Pull request closed or changed during inspection.');
+            const task = process.env.TASK;
+            await core.summary.addHeading(task).addList(result.reports[task]).write();

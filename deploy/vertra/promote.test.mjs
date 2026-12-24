@@ -4,8 +4,9 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { promote, ready, waitForRelease } from './promote.mjs';
+import { promote as publish, ready, recordStatus, waitForRelease } from './promote.mjs';
 
+const promote = (folder, sha, wait, verify = async () => {}) => publish(folder, sha, wait, verify);
 const root = process.cwd();
 const tmp = () => mkdtempSync(join(tmpdir(), 'vertra-release-'));
 const initial = { version: '2.12.1', revision: '5af61350f0ddc4b5fbcf4dd26e4ea0fda9aab206' };
@@ -78,10 +79,16 @@ test('only the tested package reaches the live branch and repeat deliveries are 
 test('a failed rollout restores exactly the previous tree with a forward commit', async () => {
   const { sha, previous, remote } = repository();
   const checks = [];
+  const verified = [];
   await expect(promote('out', sha, async (release) => {
     checks.push(release.revision);
     return release.revision !== sha;
+  }, async (commit) => {
+    expect(remote('rev-parse', commit + '^')).toBe(remote('rev-parse', 'vertra-live'));
+    verified.push(commit);
   })).rejects.toThrow('restored and healthy');
+  expect(verified).toEqual([remote('rev-parse', 'vertra-live^'), remote('rev-parse', 'vertra-live')]);
+  expect(remote('for-each-ref', 'refs/heads/vertra-candidate')).toBe('');
   expect(checks).toEqual([initial.revision, sha, initial.revision]);
   expect(remote('rev-parse', 'vertra-live^^')).toBe(previous);
   expect(remote('rev-parse', 'vertra-live^{tree}')).toBe(remote('rev-parse', previous + '^{tree}'));
@@ -147,4 +154,82 @@ test('install refuses damaged and mismatched archives without switching the acti
   expect(install).toThrow();
   expect(readFileSync(active, 'utf8')).toBe('runtime-b\n');
   expect(readFileSync(join(dist, 'runtime-b/source'), 'utf8')).toBe(initial.revision);
+});
+
+test('GitHub must confirm the exact deploy commit before live advances', async () => {
+  const { sha, current, remote, previous } = repository();
+  const approve = async (commit) => {
+    expect(current()).toBe(previous);
+    expect(remote('rev-parse', commit + '^')).toBe(previous);
+    expect(JSON.parse(remote('show', commit + ':package.json')).revision).toBe(sha);
+    throw new Error('GitHub check denied');
+  };
+  await expect(promote('out', sha, async () => true, approve)).rejects.toThrow('GitHub check denied');
+  expect(current()).toBe(previous);
+  expect(remote('for-each-ref', 'refs/heads/vertra-candidate')).toBe('');
+});
+
+test('superseded builds cannot publish while the release check is being recorded', async () => {
+  const { sha, current, git, remote, previous } = repository();
+  await promote('out', sha, async () => true, async () => {
+    git('commit', '--allow-empty', '-qm', 'new main');
+    git('push', '-q', 'origin', 'main');
+  });
+  expect(current()).toBe(previous);
+  expect(remote('for-each-ref', 'refs/heads/vertra-candidate')).toBe('');
+});
+
+test('release checks require a trusted run, a matching SHA and the Actions app', async () => {
+  const commit = 'a'.repeat(40);
+  const env = {
+    GITHUB_REPOSITORY: 'Personed/openchamber', GITHUB_REF: 'refs/heads/main',
+    GITHUB_EVENT_NAME: 'push', GITHUB_RUN_ID: '1234', GH_TOKEN: 'fixture',
+  };
+  const sent = [];
+  const send = async (url, options) => {
+    const body = JSON.parse(options.body);
+    sent.push([url, options.method, body]);
+    return Response.json({ ...body, creator: { login: 'github-actions[bot]' } }, { status: 201 });
+  };
+  for (const change of [{ GITHUB_EVENT_NAME: 'pull_request' }, { GITHUB_REF: 'refs/heads/topic' },
+    { GITHUB_REPOSITORY: 'other/fork' }, { GH_TOKEN: '' }]) {
+    await expect(recordStatus(commit, { ...env, ...change }, send)).rejects.toThrow('publisher');
+  }
+  expect(sent).toHaveLength(0);
+  await recordStatus(commit, env, send);
+  const body = {
+    context: 'Vertra release verification', state: 'success',
+    target_url: 'https://github.com/Personed/openchamber/actions/runs/1234',
+  };
+  expect(sent).toEqual([['https://api.github.com/repos/Personed/openchamber/statuses/' + commit, 'POST', body]]);
+  await expect(recordStatus(commit, env, async () => new Response('', { status: 403 }))).rejects.toThrow('403');
+  const delays = [];
+  await expect(recordStatus(commit, env, async () => new Response('', { status: 502 }), async (ms) => {
+    delays.push(ms);
+  })).rejects.toThrow('502');
+  expect(delays).toEqual([2000, 4000, 8000]);
+  for (const change of [{ context: 'other' }, { creator: { login: 'other' } }, { state: 'failure' }]) {
+    const wrong = async () => Response.json({ ...body, creator: { login: 'github-actions[bot]' }, ...change }, { status: 201 });
+    await expect(recordStatus(commit, env, wrong)).rejects.toThrow('Unexpected');
+  }
+});
+
+test('a transient status failure during recovery retries only the restore commit', async () => {
+  const { sha, remote, previous } = repository();
+  const requests = [];
+  const env = {
+    GITHUB_REPOSITORY: 'Personed/openchamber', GITHUB_REF: 'refs/heads/main',
+    GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_RUN_ID: '3456', GH_TOKEN: 'fixture',
+  };
+  const send = async (url, options) => {
+    requests.push(url.split('/').pop());
+    if (requests.length === 2) return new Response('', { status: 503 });
+    if (requests.length === 3) throw new DOMException('timed out', 'TimeoutError');
+    return Response.json({ ...JSON.parse(options.body), creator: { login: 'github-actions[bot]' } }, { status: 201 });
+  };
+  const verify = (commit) => recordStatus(commit, env, send, async () => {});
+  await expect(promote('out', sha, async (release) => release.revision !== sha, verify)).rejects.toThrow('restored and healthy');
+  const restored = remote('rev-parse', 'vertra-live');
+  expect(requests).toEqual([remote('rev-parse', 'vertra-live^'), restored, restored, restored]);
+  expect(remote('rev-parse', 'vertra-live^{tree}')).toBe(remote('rev-parse', previous + '^{tree}'));
 });

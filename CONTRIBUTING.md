@@ -183,6 +183,14 @@ bun run docs:validate
 
 ## Pull Requests
 
+In `Personed/openchamber`, the three **PR automation** summaries report size,
+evidence, changes to deployment or repository policy, and merge conflicts.
+**Sync PR labels** reads open PRs again from the default branch after these
+checks, after a push to `main`, and hourly for PRs with conflicts. It updates
+only its own labels. Review stays with the maintainer. This fork does not send
+the diff to a model or automatically approve or close PRs. The upstream
+maintainer and bot policies below apply to `openchamber/openchamber`.
+
 Pull requests are review handoffs, not just diffs. A reviewer must be able to
 understand the intended behavior, assess the risk, and verify the result
 without reconstructing the contributor's work.

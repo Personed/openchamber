@@ -21,6 +21,22 @@ sh /app/deploy/production/launch.sh
 
 The first cutover requires a healthy baseline on `vertra-live`. Seed it from the previous tested package, link the branch, and ensure its files have arrived before changing the dashboard commands. The baseline for this fork is 2.12.1 from source `5af61350f0ddc4b5fbcf4dd26e4ea0fda9aab206`. Only that build can pass the health check without a revision. Keep a private snapshot before any change to the data layout.
 
+## Branch rules
+
+Require a current PR with resolved conversations on `main`. Require GitHub
+Actions as the source for `type-check`, `lint`, `changed-gate`, `tests`, `build`,
+`OpenChamber CI` (including the behavior matrix), and `Vertra release verification`.
+Keep force pushes and deletion blocked on both branches.
+
+On `vertra-live` require linear history and `Vertra release verification` from
+GitHub Actions. Leave the PR and up-to-date requirements off for that branch.
+The publisher pushes each candidate to a new `vertra-candidate/<uuid>` ref,
+records the tested package's status against that exact commit and advances
+`vertra-live` only if the previous tip still matches. It uses the same procedure
+for a forward restore of the previous healthy tree. Vertra tracks only
+`vertra-live`. If a runner stops during staging, inspect the temporary ref
+and the run before cleaning up the ref. Do not point the service at it.
+
 ## Recovery
 
 The host checks the archive digest, installs the frozen dependencies into the inactive runtime directory and switches the `active` file only on success. Reserve `/app/deploy/production` for these files. Project data stays in `/app/openchamber-home`. A restart can briefly interrupt requests.

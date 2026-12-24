@@ -1,7 +1,6 @@
-// Checks every pull request goes through. pr-intake acts on them (closes,
-// labels, comments); pr-review runs no model on a PR that fails one. Workflows
-// load this file from the base checkout, never from the PR head; stale loads it
-// for the team label only.
+// Personed previews evidence checks with read-only access on PRs. Only
+// the trusted main checkout reconciles labels. The in-house policy and
+// comment waivers below belong to the upstream maintainer workflows.
 //
 // - In-house issues: an issue labeled `in-house` is built by the core team (the
 //   chambermakers, who hold maintain or admin on the repository), so a PR from

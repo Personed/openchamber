@@ -1,6 +1,6 @@
 // Only the serialized main-branch job can move the deployment branch.
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -56,14 +56,69 @@ function releaseTree(folder) {
   }
 }
 
-function push(tree, parent, message) {
-  const commit = git('commit-tree', tree, '-p', parent, '-m', message);
-  // Every update is a direct child. The exact lease also rejects a concurrent rewind.
-  git('push', '--force-with-lease=' + target + ':' + parent, 'origin', commit + ':' + target);
-  return commit;
+const checkName = 'Vertra release verification';
+
+export async function recordStatus(commit, env = process.env, send = fetch, pause = sleep) {
+  if (!/^[0-9a-f]{40}$/.test(commit) || env.GITHUB_REPOSITORY !== 'Personed/openchamber' || env.GITHUB_REF !== 'refs/heads/main'
+    || !['push', 'workflow_dispatch'].includes(env.GITHUB_EVENT_NAME)
+    || !env.GH_TOKEN || !/^\d+$/.test(env.GITHUB_RUN_ID)) {
+    throw new Error('Release verification requires the main branch publisher');
+  }
+  const run = 'https://github.com/Personed/openchamber/actions/runs/' + env.GITHUB_RUN_ID;
+  const url = 'https://api.github.com/repos/Personed/openchamber/statuses/' + commit;
+  const headers = {
+    Authorization: 'Bearer ' + env.GH_TOKEN,
+    Accept: 'application/vnd.github+json',
+    'Content-Type': 'application/json',
+  };
+  const body = JSON.stringify({ context: checkName, state: 'success', target_url: run });
+  // Retrying the same status on the same SHA is safe even if only the reply was lost.
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if (attempt) await pause(1000 * 2 ** attempt);
+    let response;
+    let result;
+    try {
+      response = await send(url, { method: 'POST', redirect: 'error', headers, body, signal: AbortSignal.timeout(15000) });
+      if (response.status === 201) result = await response.json();
+    } catch (error) {
+      if (attempt < 3 && ['TypeError', 'TimeoutError', 'AbortError'].includes(error.name)) continue;
+      throw error;
+    }
+    if (attempt < 3 && (response.status >= 500 || [408, 429].includes(response.status))) continue;
+    if (response.status !== 201) throw new Error('Release verification failed with HTTP ' + response.status);
+    if (result?.context !== checkName || result.state !== 'success' || result.target_url !== run
+      || result.creator?.login !== 'github-actions[bot]') throw new Error('Unexpected release verification response');
+    return;
+  }
+  throw new Error('Release verification exhausted all attempts');
 }
 
-export async function promote(folder, sha, wait = waitForRelease) {
+async function push(tree, parent, message, verify, source) {
+  const commit = git('commit-tree', tree, '-p', parent, '-m', message);
+  // GitHub needs the exact release commit before it can attach a check.
+  // Vertra follows only the live branch. Never overwrite another staging ref.
+  const stage = 'refs/heads/vertra-candidate/' + randomUUID();
+  git('push', '--force-with-lease=' + stage + ':', 'origin', commit + ':' + stage);
+  try {
+    await verify(commit);
+    if (source && remote('refs/heads/main') !== source) {
+      console.log('Superseded during verification. No change.');
+      return;
+    }
+    // Every update is a direct child. The exact lease also rejects a concurrent rewind.
+    git('push', '--force-with-lease=' + target + ':' + parent, 'origin', commit + ':' + target);
+    return commit;
+  } finally {
+    try {
+      git('push', '--force-with-lease=' + stage + ':' + commit, 'origin', ':' + stage);
+    } catch {
+      // A cleanup failure must not suppress a health check or rollback.
+      console.warn('::warning::Check temporary branch ' + stage + ' before removing it');
+    }
+  }
+}
+
+export async function promote(folder, sha, wait = waitForRelease, verify = recordStatus) {
   const release = JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8'));
   const digest = createHash('sha256').update(readFileSync(join(folder, files[3]))).digest('hex');
   if (!/^[a-f0-9]{40}$/.test(sha) || release.revision !== sha || digest !== release.archiveSha256) {
@@ -78,10 +133,11 @@ export async function promote(folder, sha, wait = waitForRelease) {
     return;
   }
   const tree = releaseTree(folder);
-  const current = push(tree, previous, 'Deploy OpenChamber ' + release.version + ' from ' + sha);
+  const current = await push(tree, previous, 'Deploy OpenChamber ' + release.version + ' from ' + sha, verify, sha);
+  if (!current) return;
   if (await wait(release, 600)) return;
   if (remote(target) !== current) throw new Error('A newer deployment owns this branch. Rollback skipped.');
-  push(git('rev-parse', previous + '^{tree}'), current, 'Restore OpenChamber ' + before.version + ' from ' + before.revision);
+  await push(git('rev-parse', previous + '^{tree}'), current, 'Restore OpenChamber ' + before.version + ' from ' + before.revision, verify);
   if (!await wait(before, 600)) throw new Error('Previous package restored in Git. Check production immediately.');
   throw new Error('Deployment failed. Previous release restored and healthy.');
 }
