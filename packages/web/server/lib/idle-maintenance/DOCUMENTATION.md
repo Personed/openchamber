@@ -58,7 +58,7 @@ pass. A provider, account or model switch stops the scan. It skips attachments,
 synthetic messages, tool output and reasoning.
 Credential and injection filters are best effort. Excerpts can contain private
 project information and are sent to the session provider. A prediction must
-cite an exact user phrase. Multiple lines must each appear in the user's words.
+cite an exact user phrase. Each additional fact must match a whole user line.
 Filter repeated lines within the same scope and memory type, even under other
 titles. A matching title or near duplicate still blocks insertion. When a proposal
 repeats a fact and adds another under the same title, the server can append the
@@ -77,6 +77,10 @@ journal blocks new runs. The daily organizer has a separate budget.
 
 `GET /api/idle-maintenance` lists recent activity. A JSON POST to
 `/api/idle-maintenance/:id/:action` accepts `approve`, `dismiss` or `undo`.
+The 2.12.2 writer strips unknown fields on rollback. Context measurements and
+undo metadata therefore live separately in `idle-maintenance-details.json`.
+Commit details before the journal. Its list of run IDs is authoritative, so
+an interrupted write cannot create an attempt or resurrect an evicted one.
 Undo checks the latest fingerprint. It removes a new entry or restores only the
 previous length and timestamp of a consolidated entry. Older history without a
 fingerprint retains its original undo checks and cannot authorize consolidation.

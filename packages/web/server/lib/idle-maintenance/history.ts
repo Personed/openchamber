@@ -36,6 +36,9 @@ const historySchema = z.array(z.object({
     z.object({ scope: z.literal('global') }),
   ]).optional(),
 })).max(48);
+const details = { context: true, signature: true, duplicate: true, extension: true } as const;
+const legacyJournal = z.array(historySchema.element.omit(details)).max(48);
+const observations = z.array(historySchema.element.pick({ id: true, ...details })).max(48);
 type History = z.infer<typeof historySchema>;
 type Run = History[number];
 type Proposal = z.infer<typeof proposalSchema>;
@@ -52,16 +55,23 @@ export function maintenanceHistory(options: {
 }) {
   const file = path.join(options.dataDir, 'idle-maintenance.json');
   let tail = Promise.resolve();
-  const persist = (entries: History) => writeJsonAtomic(fs, file, JSON.stringify(entries), 'pinned', 0o600);
-  const read = async (): Promise<History> => {
-    let raw: string;
+  const metadata = path.join(options.dataDir, 'idle-maintenance-details.json');
+  const persist = async (entries: History) => {
+    await writeJsonAtomic(fs, metadata, JSON.stringify(observations.parse(entries)), 'pinned', 0o600);
+    await writeJsonAtomic(fs, file, JSON.stringify(legacyJournal.parse(entries)), 'pinned', 0o600);
+  };
+  const readFile = async (name: string): Promise<unknown> => {
     try {
-      raw = await fs.readFile(file, 'utf8');
+      return JSON.parse(await fs.readFile(name, 'utf8'));
     } catch (error) {
       if (isRecord(error) && error.code === 'ENOENT') return [];
       throw error;
     }
-    const entries = historySchema.parse(JSON.parse(raw));
+  };
+  const read = async (): Promise<History> => {
+    const [journal, extra] = await Promise.all([readFile(file), readFile(metadata)]);
+    const byId = new Map(observations.parse(extra).map((item) => [item.id, item]));
+    const entries = legacyJournal.parse(journal).map((item) => ({ ...item, ...byId.get(item.id) }));
     for (const run of entries) {
       if (!run.target || (run.status !== 'saving' && run.status !== 'undoing')) continue;
       const document = await options.memory.readSyncEntries(run.target);
@@ -191,7 +201,7 @@ export function maintenanceHistory(options: {
         const visible = entries.filter((item) => showMemory || item.kind === 'compact');
         const documents = new Map<string, ReturnType<AgentMemoryRuntime['read']>>();
         const rows = await Promise.all(visible.map(async (item) => {
-          const { signature, extension, ...visibleRun } = item;
+          const { signature: _signature, extension, ...visibleRun } = item;
           const row = { ...visibleRun, ...(extension && item.status === 'saved' && { consolidated: true }) };
           if (item.status === 'saved' && item.target) {
             const key = options.memory.resolveTarget(item.target).key;

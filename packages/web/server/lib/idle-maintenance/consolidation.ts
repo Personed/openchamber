@@ -5,8 +5,6 @@ import { MEMORY_BODY_MAX_LENGTH } from '../agent-memory/runtime.js';
 const normalized = (value: string) => value.normalize('NFC').trim().replace(/\s+/gu, ' ').toLowerCase();
 const facts = (body: string) => body.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
 
-// Only the digest and the old boundary survive in the journal. The source of
-// truth for the words themselves stays in the memory file, including for undo.
 export function fingerprint(entry: MemoryEntry) {
   return createHash('sha256').update(JSON.stringify([
     entry.id, entry.sessionId, entry.createdAt, entry.updatedAt, entry.type, entry.title, entry.body,
@@ -28,8 +26,6 @@ export function consolidate(entries: MemoryEntry[], incoming: MemoryEntry, learn
   });
   if (!additions.length) return null;
 
-  // A topic match alone could be a correction. Require a repeated fact and
-  // never rewrite or reorder old text, even when the model paraphrases it.
   const original = entries.find((entry) => !entry.flagged && entry.sessionId === incoming.sessionId
     && entry.type === incoming.type && normalized(entry.title) === normalized(incoming.title));
   if (!original) return { value: { ...incoming, body: additions.join('\n') } };
