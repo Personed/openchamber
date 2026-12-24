@@ -1,0 +1,76 @@
+name: Check the 2.13 idle maintenance candidate
+on:
+  push:
+    branches: [verify/idle-maintenance-2.13]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      OPENCHAMBER_SKIP_BUNDLED_OPENCODE_SERVER: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26'
+      - run: bun install --frozen-lockfile
+      - name: Server and journal
+        run: bun run --cwd packages/web vitest run server/lib/idle-maintenance server/lib/agent-memory
+      - name: Render and refresh
+        if: always()
+        working-directory: packages/ui
+        run: |
+          bun test ./src/lib/i18n/messages/compaction-settings.i18n.test.ts
+          bun test ./src/components/sections/openchamber/IdleMaintenanceSettings.test.tsx
+      - name: Browser fixtures
+        if: always()
+        run: |
+          set -euo pipefail
+          capture() {
+            local mode="$1" scene="$2" dir="$RUNNER_TEMP/$1"
+            node tools/react-lab/lab.mjs start "$scene" "$dir" >"$RUNNER_TEMP/$mode.log" 2>&1 &
+            local process=$!
+            for i in {1..100}; do
+              if [ -S "$dir/control.sock" ]; then break; fi
+              if ! kill -0 "$process" 2>/dev/null; then break; fi
+              sleep 1
+            done
+            if [ ! -S "$dir/control.sock" ]; then
+              tail -30 "$RUNNER_TEMP/$mode.log" | cut -c1-250
+              if [ -f "$dir/before.json" ]; then head -c 1200 "$dir/before.json"; fi
+              kill "$process" 2>/dev/null || true
+              return 1
+            fi
+            node tools/react-lab/lab.mjs close "$dir"
+            wait "$process"
+            head -c 1800 "$dir/before.json"
+            mkdir -p "$RUNNER_TEMP/frames"
+            cp "$dir/before.png" "$RUNNER_TEMP/frames/$mode.png"
+          }
+          scene=tools/react-lab/scenes/maintenance-review.jsx
+          sed "s/theme: 'dark'/theme: 'light'/; s/760, 890/360, 1100/" "$scene" > tools/react-lab/scenes/maintenance-narrow.jsx
+          capture updated-wide "$scene"
+          capture updated-narrow tools/react-lab/scenes/maintenance-narrow.jsx
+          git show 3536c2bf27638044945f7548408ee04dbb838e47:packages/ui/src/components/sections/openchamber/IdleMaintenanceSettings.tsx > packages/ui/src/components/sections/openchamber/IdleMaintenanceSettings.tsx
+          trap 'git restore --worktree -- packages/ui/src/components/sections/openchamber/IdleMaintenanceSettings.tsx' EXIT
+          sed -i "/text: '69,500'/d" "$scene" tools/react-lab/scenes/maintenance-narrow.jsx
+          capture baseline-wide "$scene"
+          capture baseline-narrow tools/react-lab/scenes/maintenance-narrow.jsx
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: maintenance-screenshots
+          path: ${{ runner.temp }}/frames/
+          if-no-files-found: warn
+      - name: Workspace checks
+        if: always()
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: bun run check:changed --base 3536c2bf27638044945f7548408ee04dbb838e47
