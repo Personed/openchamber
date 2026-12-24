@@ -23,9 +23,15 @@ The first cutover requires a healthy baseline on `vertra-live`. Seed it from the
 
 ## Branch rules
 
+The [main](../../.github/rulesets/main.json) and [vertra-live](../../.github/rulesets/vertra-live.json)
+rulesets describe the GitHub settings for this fork. Committing these files
+alone does not change the rules in Settings → Rules → Rulesets. Update an
+existing ruleset in place. Check the workflow names and source before activation.
+
 Require a current PR with resolved conversations on `main`. Require GitHub
 Actions as the source for `type-check`, `lint`, `changed-gate`, `tests`, `build`,
-`OpenChamber CI` (including the behavior matrix), and `Vertra release verification`.
+`OpenChamber CI` (including the behavior matrix), `pr-intake`, `pr-review`,
+`label-merge-conflict` and `Vertra release verification`.
 Keep force pushes and deletion blocked on both branches.
 
 On `vertra-live` require linear history and `Vertra release verification` from

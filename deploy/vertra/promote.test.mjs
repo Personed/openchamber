@@ -208,6 +208,13 @@ test('release checks require a trusted run, a matching SHA and the Actions app',
     delays.push(ms);
   })).rejects.toThrow('502');
   expect(delays).toEqual([2000, 4000, 8000]);
+  const backoff = [];
+  const rateLimited = async () => {
+    if (!backoff.length) return new Response('', { status: 403, headers: { 'retry-after': '65' } });
+    return new Response('', { status: 429, headers: { 'retry-after': '3600' } });
+  };
+  await expect(recordStatus(commit, env, rateLimited, async (ms) => { backoff.push(ms); })).rejects.toThrow('429');
+  expect(backoff).toEqual([65000]);
   for (const change of [{ context: 'other' }, { creator: { login: 'other' } }, { state: 'failure' }]) {
     const wrong = async () => Response.json({ ...body, creator: { login: 'github-actions[bot]' }, ...change }, { status: 201 });
     await expect(recordStatus(commit, env, wrong)).rejects.toThrow('Unexpected');
@@ -217,6 +224,7 @@ test('release checks require a trusted run, a matching SHA and the Actions app',
 test('a transient status failure during recovery retries only the restore commit', async () => {
   const { sha, remote, previous } = repository();
   const requests = [];
+  const waits = [];
   const env = {
     GITHUB_REPOSITORY: 'Personed/openchamber', GITHUB_REF: 'refs/heads/main',
     GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_RUN_ID: '3456', GH_TOKEN: 'fixture',
@@ -225,11 +233,13 @@ test('a transient status failure during recovery retries only the restore commit
     requests.push(url.split('/').pop());
     if (requests.length === 2) return new Response('', { status: 503 });
     if (requests.length === 3) throw new DOMException('timed out', 'TimeoutError');
+    if (requests.length === 4) return new Response('', { status: 429, headers: { 'retry-after': '60' } });
     return Response.json({ ...JSON.parse(options.body), creator: { login: 'github-actions[bot]' } }, { status: 201 });
   };
-  const verify = (commit) => recordStatus(commit, env, send, async () => {});
+  const verify = (commit) => recordStatus(commit, env, send, async (ms) => { waits.push(ms); });
   await expect(promote('out', sha, async (release) => release.revision !== sha, verify)).rejects.toThrow('restored and healthy');
   const restored = remote('rev-parse', 'vertra-live');
-  expect(requests).toEqual([remote('rev-parse', 'vertra-live^'), restored, restored, restored]);
+  expect(requests).toEqual([remote('rev-parse', 'vertra-live^'), restored, restored, restored, restored]);
+  expect(waits).toEqual([2000, 4000, 60000]);
   expect(remote('rev-parse', 'vertra-live^{tree}')).toBe(remote('rev-parse', previous + '^{tree}'));
 });

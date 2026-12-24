@@ -58,6 +58,16 @@ function releaseTree(folder) {
 
 const checkName = 'Vertra release verification';
 
+function retryDelay(response, attempt) {
+  const after = Number(response.headers.get('retry-after')) * 1000;
+  const exhausted = response.headers.get('x-ratelimit-remaining') === '0';
+  const reset = exhausted ? Number(response.headers.get('x-ratelimit-reset')) * 1000 - Date.now() + 1000 : 0;
+  const limited = response.status === 429 || (response.status === 403 && (after > 0 || exhausted));
+  if (!limited && response.status !== 408 && response.status < 500) return 0;
+  const fallback = limited && !(after > 0 || reset > 0) ? 60000 : 2000;
+  return Math.max(fallback * 2 ** attempt, after || 0, reset || 0);
+}
+
 export async function recordStatus(commit, env = process.env, send = fetch, pause = sleep) {
   if (!/^[0-9a-f]{40}$/.test(commit) || env.GITHUB_REPOSITORY !== 'Personed/openchamber' || env.GITHUB_REF !== 'refs/heads/main'
     || !['push', 'workflow_dispatch'].includes(env.GITHUB_EVENT_NAME)
@@ -73,19 +83,26 @@ export async function recordStatus(commit, env = process.env, send = fetch, paus
   };
   const body = JSON.stringify({ context: checkName, state: 'success', target_url: run });
   // Retrying the same status on the same SHA is safe even if only the reply was lost.
+  const deadline = Date.now() + 8 * 60 * 1000;
   for (let attempt = 0; attempt < 4; attempt++) {
-    if (attempt) await pause(1000 * 2 ** attempt);
     let response;
     let result;
     try {
       response = await send(url, { method: 'POST', redirect: 'error', headers, body, signal: AbortSignal.timeout(15000) });
       if (response.status === 201) result = await response.json();
     } catch (error) {
-      if (attempt < 3 && ['TypeError', 'TimeoutError', 'AbortError'].includes(error.name)) continue;
-      throw error;
+      if (attempt >= 3 || !['TypeError', 'TimeoutError', 'AbortError'].includes(error.name)) throw error;
+      await pause(2000 * 2 ** attempt);
+      continue;
     }
-    if (attempt < 3 && (response.status >= 500 || [408, 429].includes(response.status))) continue;
-    if (response.status !== 201) throw new Error('Release verification failed with HTTP ' + response.status);
+    if (response.status !== 201) {
+      const delay = retryDelay(response, attempt);
+      if (!delay || attempt >= 3 || Date.now() + delay > deadline) {
+        throw new Error('Release verification failed with HTTP ' + response.status);
+      }
+      await pause(delay);
+      continue;
+    }
     if (result?.context !== checkName || result.state !== 'success' || result.target_url !== run
       || result.creator?.login !== 'github-actions[bot]') throw new Error('Unexpected release verification response');
     return;
