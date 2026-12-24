@@ -29,7 +29,10 @@ describe('idle policy', () => {
   it('uses the last window, savings, known cache lifetime and a safety margin', () => {
     const delay = (tokens) => compactAfter(tokens, model, 15_000) / MINUTE;
     expect([39_999, 40_000, 59_999, 60_000, 75_000, 85_000].map(delay)).toEqual([Infinity, 120, 120, 30, 10, 2]);
-    expect(compactAfter(50_000, model, 28_000)).toBe(Infinity);
+    expect(compactAfter(50_000, model, 28_000, 14_000)).toBe(Infinity);
+    expect(compactAfter(39_999, model, 5000, 30_000)).toBe(Infinity);
+    expect(compactAfter(45_000, model, 5000, 40_000)).toBe(30 * MINUTE);
+    expect(compactAfter(75_000, { ...model, cacheLifetimeMs: 60 * MINUTE }, 5000, 10_000)).toBe(60.5 * MINUTE);
     expect(compactAfter(90_000, { ...model, window: null }, 15_000)).toBe(Infinity);
     expect(compactAfter(90_000, { ...model, cacheLifetimeMs: 60 * MINUTE }, 15_000)).toBe(60.5 * MINUTE);
   });
@@ -52,6 +55,7 @@ describe('idle policy', () => {
     expect(parseLearning(JSON.stringify({ ...proposal, evidence: 'All tests pass' }), input.evidence)).toBeNull();
     expect(() => parseLearning(JSON.stringify({ ...proposal, body: 'password: hunter2' }), input.evidence)).toThrow();
     expect(parseLearning('null', input.evidence)).toBeNull();
+    expect(parseLearning(JSON.stringify({ ...proposal, body: phrase + '\nInvented detail' }), input.evidence)).toBeNull();
   });
 });
 
@@ -163,9 +167,63 @@ describe('server maintenance', () => {
     event('session.compaction.ended');
     await status(['requested']);
     event('session.compaction.started', { inputID: id });
-    event('session.compaction.ended');
-    await status(['done']);
+    event('session.compaction.ended', { inputID: 'different' });
+    await status(['requested']);
+    event('session.compaction.ended', { tokens: { input: 100_000, output: 123 } });
+    const done = await status(['done']);
+    expect(done.context).toEqual({ before: 90_000, limit: 100_000, growth: 0 });
+    const first = { assistantMessageID: 'step1', model };
+    event('session.step.started', first);
+    event('session.step.ended', { ...first, tokens: { input: 1400, output: 100, reasoning: 50, cache: { read: 21_000, write: 500 } } });
+    event('session.step.started', first);
+    event('session.step.ended', { ...first, tokens: messages[1].tokens });
+    expect((await read())[0].context.after).toBe(22_900);
+    app = express();
+    createHistory().registerRoutes(app);
+    expect((await read())[0].context.after).toBe(22_900);
   });
+
+  it.each(['step mismatch', 'provider', 'cache missing', 'revert', 'disconnect', 'compaction'])(
+    'does not attribute incomparable usage after %s', async (condition) => {
+      settings = compact;
+      await finishTurn(2);
+      await status(['requested']);
+      const { id } = client.session.compact.mock.calls[0][0];
+      event('session.compaction.started', { inputID: id });
+      event('session.compaction.ended');
+      if (condition === 'revert') event('session.revert.staged');
+      if (condition === 'disconnect') runtime.clear();
+      if (condition === 'compaction') event('session.compaction.started');
+      event('session.step.started', { assistantMessageID: 'a', model: condition === 'provider' ? { ...model, providerID: 'other' } : model });
+      event('session.step.ended', {
+        assistantMessageID: condition === 'step mismatch' ? 'b' : 'a',
+        tokens: condition === 'cache missing' ? { input: 400 } : messages[1].tokens,
+      });
+      expect((await status(['done'])).context.after).toBeUndefined();
+    });
+
+  it.each(['same model', 'changed credential', 'compacted', 'unchanged', 'other model'])(
+    'uses the previous completed turn to shorten the wait only on real growth (%s)', async (condition) => {
+      settings = compact;
+      const answer = messages[1];
+      answer.tokens.input = 16_000;
+      const previous = { ...answer, tokens: { ...answer.tokens, input: 5000 } };
+      if (condition === 'changed credential') previous.credentialID = 'personal';
+      if (condition === 'other model') previous.model = { ...model, id: 'other' };
+      if (condition === 'compacted') messages.push({ type: 'compaction' });
+      if (condition === 'unchanged') previous.tokens = answer.tokens;
+      messages.push({ ...messages[0], id: 'prior' }, previous);
+      await finishTurn(29);
+      expect(client.session.compact).not.toHaveBeenCalled();
+      await advance(1);
+      if (condition !== 'same model') {
+        expect(client.session.compact).not.toHaveBeenCalled();
+        await advance(90);
+      }
+      expect((await status(['requested'])).context).toEqual({
+        before: 51_000, limit: 100_000, growth: condition === 'same model' ? 11_000 : 0,
+      });
+    });
 
   it('forgets work on account changes and verifies the active credential independently', async () => {
     settings = { ...learning, ...compact };
@@ -233,6 +291,66 @@ describe('server maintenance', () => {
     await post(entry.id, 'undo').expect(204);
     expect((await memory.read(project)).entries).toEqual([]);
     await post(entry.id, 'undo').expect(409);
+  });
+
+  it('consolidates cited facts once, survives a restart and undoes the latest addition separately', async () => {
+    settings = learning;
+    await finishTurn();
+    const first = await status(['saved']);
+    const original = (await memory.read(project)).entries[0];
+    const body = phrase + '\nKeep the lockfile frozen';
+    messages[0].id = 'follow-up';
+    messages[2].text = body;
+    client.experimental.generate.text.mockResolvedValue({ text: JSON.stringify({ ...proposal, body }) });
+    await finishTurn();
+    const added = await status(['saved', 'saved']);
+    expect(added.consolidated).toBe(true);
+    expect(added.saved.body).toBe(body);
+    expect(added).not.toHaveProperty('signature');
+    expect(added).not.toHaveProperty('extension');
+    expect((await memory.read(project)).entries).toEqual([expect.objectContaining({ id: original.id, body })]);
+    expect(await fs.readFile(path.join(root, 'idle-maintenance.json'), 'utf8')).not.toContain(phrase);
+    app = express();
+    createHistory().registerRoutes(app);
+    await post(first.id, 'undo').expect(409);
+    await post(added.id, 'undo').expect(204);
+    expect((await memory.read(project)).entries).toEqual([original]);
+    await post(first.id, 'undo').expect(204);
+    expect((await memory.read(project)).entries).toEqual([]);
+  });
+
+  it('deduplicates short facts with different titles and leaves manual changes alone', async () => {
+    settings = learning;
+    const note = await memory.create(project, { type: 'preference', title: 'CLI', body: 'Use Bun' });
+    client.experimental.generate.text.mockResolvedValue({ text: JSON.stringify({ ...proposal, body: 'Use   Bun' }) });
+    await finishTurn();
+    expect((await status(['empty'])).duplicate).toBe(true);
+    const body = 'Use Bun\nUse the standard suite';
+    messages[0].id = 'second';
+    messages[2].text = body;
+    client.experimental.generate.text.mockResolvedValue({ text: JSON.stringify({ ...proposal, title: 'CLI', evidence: 'Use Bun', body }) });
+    await finishTurn();
+    await status(['empty', 'empty']);
+    expect((await memory.read(project)).entries).toEqual([expect.objectContaining({ title: 'CLI', body: 'Use Bun' })]);
+    expect(note).toBeTruthy();
+  });
+
+  it('keeps a manual edit that races an automatic extension', async () => {
+    settings = learning;
+    await finishTurn();
+    const first = await status(['saved']);
+    const learn = memory.learn;
+    memory.learn = async (...args) => {
+      await memory.update(project, first.id, { body: 'Changed in the editor' });
+      return learn(...args);
+    };
+    messages[0].id = 'second';
+    messages[2].text = phrase + '\nPrefer frozen installs';
+    client.experimental.generate.text.mockResolvedValue({ text: JSON.stringify({ ...proposal, body: messages[2].text }) });
+    await finishTurn();
+    await status(['empty', 'saved']);
+    expect((await memory.read(project)).entries[0].body).toBe('Changed in the editor');
+    await post(first.id, 'undo').expect(409);
   });
 
   it('never replaces existing facts or silently falls back to another provider', async () => {

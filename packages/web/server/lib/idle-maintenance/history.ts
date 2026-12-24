@@ -7,6 +7,7 @@ import type { MemoryChangedEvent, MemoryEntry } from '../agent-memory/contracts.
 import { writeJsonAtomic } from '../shared/atomic-json.js';
 import type { Application } from '../shared/http-contracts.js';
 import { isRecord } from '../shared/guards.js';
+import { consolidate, fingerprint } from './consolidation.js';
 import { proposalSchema } from './policy.js';
 
 const historySchema = z.array(z.object({
@@ -17,6 +18,19 @@ const historySchema = z.array(z.object({
   kind: z.enum(['dream', 'compact']),
   status: z.enum(['started', 'requested', 'done', 'empty', 'pending', 'saved', 'undone', 'dismissed', 'failed', 'cancelled', 'unknown', 'saving', 'undoing']),
   proposal: proposalSchema.optional(),
+  context: z.object({
+    before: z.number().int().positive(),
+    limit: z.number().int().positive(),
+    growth: z.number().int().nonnegative(),
+    after: z.number().int().positive().optional(),
+  }).optional(),
+  signature: z.string().optional(),
+  duplicate: z.boolean().optional(),
+  extension: z.object({
+    id: z.string().min(1),
+    length: z.number().int().positive(),
+    updatedAt: z.number().nonnegative(),
+  }).optional(),
   target: z.discriminatedUnion('scope', [
     z.object({ scope: z.literal('project'), projectId: z.string().min(1) }),
     z.object({ scope: z.literal('global') }),
@@ -25,6 +39,10 @@ const historySchema = z.array(z.object({
 type History = z.infer<typeof historySchema>;
 type Run = History[number];
 type Proposal = z.infer<typeof proposalSchema>;
+
+const unchanged = (entry: MemoryEntry | null, run: Run) => entry?.id === (run.extension?.id ?? run.id)
+  && entry.sessionId === run.sessionId && entry.updatedAt === run.at
+  && (run.signature ? fingerprint(entry) === run.signature : entry.createdAt === run.at);
 
 export function maintenanceHistory(options: {
   dataDir: string;
@@ -47,7 +65,7 @@ export function maintenanceHistory(options: {
     for (const run of entries) {
       if (!run.target || (run.status !== 'saving' && run.status !== 'undoing')) continue;
       const document = await options.memory.readSyncEntries(run.target);
-      const found = document.entries.find((entry) => entry.id === run.id);
+      const found = document.entries.find((entry) => unchanged(entry, run));
       if (found) {
         run.status = 'saved';
         delete run.proposal;
@@ -67,12 +85,12 @@ export function maintenanceHistory(options: {
     return operation;
   };
 
-  const reserve = (sessionId: string, turnId: string, kind: Run['kind'], limit: number) => update(async (entries) => {
+  const reserve = (sessionId: string, turnId: string, kind: Run['kind'], limit: number, context?: Run['context']) => update(async (entries) => {
     const at = Date.now();
     if (entries.filter((entry) => entry.at > at - 86_400_000).length >= limit) return null;
     if (entries.some((entry) => entry.kind === kind && entry.sessionId === sessionId && entry.turnId === turnId)) return null;
     const id = randomUUID();
-    entries.unshift({ id, sessionId, turnId, at, kind, status: 'started' });
+    entries.unshift(historySchema.element.parse({ id, sessionId, turnId, at, kind, status: 'started', context }));
     entries.splice(48);
     return id;
   });
@@ -81,14 +99,34 @@ export function maintenanceHistory(options: {
     if (run && (run.status === 'started' || run.status === 'requested')) run.status = status;
   });
 
+  const measure = (id: string, after: number) => update(async (entries) => {
+    const run = entries.find((item) => item.id === id && item.kind === 'compact' && item.status === 'done');
+    if (run?.context && run.context.after === undefined) run.context.after = after;
+  });
+
   const save = async (entries: History, run: Run, proposal: Proposal, target: NonNullable<Run['target']>, current: () => Promise<boolean>) => {
+    const document = await options.memory.readSyncEntries(target);
+    const { title, body, type } = proposal;
+    const plan = consolidate(document.entries, {
+      id: run.id, sessionId: run.sessionId, createdAt: run.at, updatedAt: run.at, title, body, type,
+    }, (entry) => target.scope === 'project' && entries.some((record) =>
+      record.status === 'saved' && record.target?.scope === 'project' && record.target.projectId === target.projectId
+      && record.signature && unchanged(entry, record)));
+    if (!plan) {
+      run.status = 'empty';
+      run.duplicate = true;
+      delete run.proposal;
+      return;
+    }
     run.target = target;
     run.status = 'saving';
+    run.signature = fingerprint(plan.value);
+    if (plan.original) {
+      const { id, updatedAt } = plan.original;
+      run.extension = { id, updatedAt, length: plan.original.body.length };
+    }
     await persist(entries);
-    const { title, body, type } = proposal;
-    const written = await options.memory.learn(target, {
-      id: run.id, sessionId: run.sessionId, createdAt: run.at, updatedAt: run.at, title, body, type,
-    }, current);
+    const written = await options.memory.learn(target, plan.value, current, plan.original);
     if (written) {
       run.status = 'saved';
       options.notify(target);
@@ -109,9 +147,6 @@ export function maintenanceHistory(options: {
     await save(entries, run, proposal, { scope: 'project', projectId }, current);
   });
 
-  const unchanged = (entry: MemoryEntry | null, run: Run) => entry?.id === run.id && entry.sessionId === run.sessionId
-    && entry.createdAt === run.at && entry.updatedAt === run.at;
-
   const review = (id: string, action: string) => update(async (entries) => {
     const run = entries.find((item) => item.id === id);
     if (!run || !await options.memoryEnabled()) return false;
@@ -125,9 +160,16 @@ export function maintenanceHistory(options: {
       return true;
     }
     if (run.status !== 'saved' || !run.target || action !== 'undo') return false;
+    let restore: MemoryEntry | null = null;
+    if (run.extension) {
+      const document = await options.memory.readSyncEntries(run.target);
+      const entry = document.entries.find((candidate) => unchanged(candidate, run));
+      if (!entry || entry.body[run.extension.length] !== '\n') return false;
+      restore = { ...entry, body: entry.body.slice(0, run.extension.length), updatedAt: run.extension.updatedAt };
+    }
     run.status = 'undoing';
     await persist(entries);
-    const result = await options.memory.importEntry(run.target, id, null,
+    const result = await options.memory.importEntry(run.target, run.extension?.id ?? id, restore,
       (entry) => unchanged(entry, run),
       () => true);
     if (result !== 'applied') {
@@ -149,15 +191,17 @@ export function maintenanceHistory(options: {
         const visible = entries.filter((item) => showMemory || item.kind === 'compact');
         const documents = new Map<string, ReturnType<AgentMemoryRuntime['read']>>();
         const rows = await Promise.all(visible.map(async (item) => {
+          const { signature, extension, ...visibleRun } = item;
+          const row = { ...visibleRun, ...(extension && item.status === 'saved' && { consolidated: true }) };
           if (item.status === 'saved' && item.target) {
             const key = options.memory.resolveTarget(item.target).key;
             const document = documents.get(key) ?? options.memory.read(item.target);
             documents.set(key, document);
             const entry = (await document).entries.find((candidate) => unchanged(candidate, item));
-            if (entry) return { ...item, saved: { title: entry.title, body: entry.body, scope: item.target.scope } };
+            if (entry) return { ...row, saved: { title: entry.title, body: entry.body, scope: item.target.scope } };
           }
           const stale = (item.status === 'started' || item.status === 'requested') && item.at < Date.now() - 1_800_000;
-          return stale ? { ...item, status: 'unknown' } : item;
+          return stale ? { ...row, status: 'unknown' } : row;
         }));
         return res.json(rows);
       } catch {
@@ -174,5 +218,5 @@ export function maintenanceHistory(options: {
       }
     });
   };
-  return { reserve, finish, learn, registerRoutes };
+  return { reserve, finish, measure, learn, registerRoutes };
 }

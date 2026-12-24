@@ -8,6 +8,7 @@ import { isRecord, isString } from '../shared/guards.js';
 import type { JsonValue } from '../event-stream/contracts.js';
 import { createMessageId } from '../dispatch-results/message.js';
 import { compactAfter, LEARN_AFTER, learningInput, maintenanceOptions, MINUTE, parseLearning } from './policy.js';
+import { contextMeasurements, contextSize, recentGrowth } from './measurement.js';
 import type { maintenanceHistory } from './history.js';
 
 interface Dependencies extends Pick<SessionLeadRuntimeOptions, 'readModel' | 'runInArchiveQueue' | 'readArchiveOverlay'> {
@@ -51,8 +52,9 @@ function lastAnswer(messages: SessionMessageInfo[]) {
 
 export function createIdleMaintenance(deps: Dependencies) {
   const candidates = new Map<string, Candidate>();
-  const pending = new Map<string, { id: string; input: string; started: boolean; expires: number }>();
+  const pending = new Map<string, { id: string; input: string; started: boolean; expires: number; modelID: string; providerID: string }>();
   const { history, quiet } = deps;
+  const measurements = contextMeasurements(history.measure);
   const options = async () => maintenanceOptions(await deps.settings());
   let timer: ReturnType<typeof setTimeout> | undefined;
   let checking: AbortController | undefined;
@@ -138,14 +140,15 @@ export function createIdleMaintenance(deps: Dependencies) {
     if (!compact || !active() || !answer.tokens) return;
     const model = await deps.readModel(sessionID, directory);
     if (!model?.window || !active() || model.id !== answer.model.id || model.providerID !== answer.model.providerID) return;
-    const { input, output, reasoning, cache } = answer.tokens;
-    const tokens = input + output + reasoning + cache.read + cache.write;
+    const tokens = contextSize(answer.tokens);
+    const growth = recentGrowth(messages, answer, tokens);
+    const context = { before: tokens, limit: model.window, growth };
     const effectiveDelay = async () => {
       const config = await client.config.get(undefined, request());
       const rules = config.flatMap((item) => item.type === 'document' && item.info.compaction ? [item.info.compaction] : []);
       if (rules.findLast((item) => item.auto !== undefined)?.auto === false) return Infinity;
       const keep = rules.findLast((item) => item.keep?.tokens !== undefined)?.keep?.tokens ?? 15_000;
-      return compactAfter(tokens, model, keep);
+      return compactAfter(tokens, model, keep, growth);
     };
     const delay = await effectiveDelay();
     if (!Number.isFinite(delay)) return;
@@ -162,14 +165,17 @@ export function createIdleMaintenance(deps: Dependencies) {
         const actual = await options();
         if (!actual.compact || !await fresh() || warm() || !quiet.isQuiet(sessionID)) return;
         if (await effectiveDelay() !== delay || !active()) return;
-        const run = await history.reserve(sessionID, turnId, 'compact', actual.limit);
+        const run = await history.reserve(sessionID, turnId, 'compact', actual.limit, context);
         if (!run) return;
         const id = createMessageId(Date.now());
         if (!active()) {
           await history.finish(run, 'cancelled');
           return;
         }
-        pending.set(sessionID, { id: run, input: id, started: false, expires: Date.now() + 30 * MINUTE });
+        pending.set(sessionID, {
+          id: run, input: id, started: false, expires: Date.now() + 30 * MINUTE,
+          modelID: model.id, providerID: model.providerID,
+        });
         try {
           await client.session.compact({ sessionID, id, delivery: 'queue' }, request());
           sent = true;
@@ -219,13 +225,16 @@ export function createIdleMaintenance(deps: Dependencies) {
       return;
     }
     const id = data.sessionID;
-    if (!isString(id) || !id) return;
+    if (!isString(id) || !id || !isString(type)) return;
+    measurements.observe(id, type, data);
     if (type === 'session.compaction.started' || type === 'session.compaction.ended' || type === 'session.compaction.failed') {
       const task = pending.get(id);
       if (task && type === 'session.compaction.started') task.started = data.inputID === task.input;
-      else if (task && (task.started || data.inputID === task.input)) {
+      else if (task && (data.inputID == null ? task.started : data.inputID === task.input)) {
         pending.delete(id);
-        void history.finish(task.id, type === 'session.compaction.ended' ? 'done' : 'failed').catch(() => {});
+        const done = type === 'session.compaction.ended';
+        if (done) measurements.watch(id, { run: task.id, modelID: task.modelID, providerID: task.providerID });
+        void history.finish(task.id, done ? 'done' : 'failed').catch(() => {});
       }
       return;
     }
@@ -256,6 +265,7 @@ export function createIdleMaintenance(deps: Dependencies) {
   const clear = () => {
     checking?.abort();
     candidates.clear();
+    measurements.clear();
     clearTimeout(timer);
   };
   return {

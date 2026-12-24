@@ -3,8 +3,10 @@
 ## Ownership
 
 The separate [idle maintenance](../idle-maintenance/DOCUMENTATION.md) worker
-extracts new entries from recent conversations. Its insert-only write checks
-for conflicts and revalidates the source before committing under the memory lock.
+extracts new entries from recent conversations. It can append cited facts to
+an unchanged project entry it learned in that session. The memory lock protects
+the comparison with the original and the source check immediately before commit.
+Global and manual entries are never extended by idle learning.
 
 This module owns the agent memory store (`runtime.ts`), the `openchamber_memory`
 tool's actions (`actions.ts`), the panel's routes (`routes.ts`), which store a

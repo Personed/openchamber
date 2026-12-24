@@ -4,6 +4,13 @@ One directory per Settings page. `shared/` holds the page chrome and controls
 every page is built from; see `.agents/skills/settings-ui-patterns/SKILL.md` for
 which primitive to reach for.
 
+## Idle maintenance history
+
+Settings → Sessions loads the server's recent journal on demand. Only paired,
+completed compactions contribute to the net change in context. Missing measurements
+stay distinct from zero. A failed refresh preserves the last successful result
+with an error. The server decides which memories can still be undone.
+
 ## Saved machine windows
 
 On desktop, a saved window keeps its usual switch action. Its row can also
