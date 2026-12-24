@@ -6,11 +6,15 @@ export VERTRA_HOME="$dir/home" PORT=18545
 export OPENCHAMBER_UI_PASSWORD="$(openssl rand -hex 24)"
 mkdir -p "$VERTRA_HOME/workspaces/fixture"
 echo "local changes" > "$VERTRA_HOME/workspaces/fixture/notes"
+root=$PWD
 version=$(node -p "require('./package.json').version")
+revision=$(node -p "require('./package.json').revision")
+sh deploy/production/install.sh
+cd "deploy/production/$(cat deploy/production/active)"
 test -x node_modules/@opencode/cli-linux-x64-baseline/bin/opencode
 test -s web/dist/mobile.html
 test -s sdk/dist/index.js
-sh start.sh > "$dir/log" 2>&1 &
+sh "$root/deploy/production/launch.sh" > "$dir/log" 2>&1 &
 server=$!
 cleanup() {
   grep -a '^\[vertra\]' "$dir/log" || true
@@ -29,8 +33,8 @@ grep -aq 'backup=verified' "$dir/log"
 base="http://localhost:$PORT"
 curl -fsS "$base/health" | node -e '
 const health = JSON.parse(require("node:fs").readFileSync(0));
-if (health.openchamberVersion !== process.argv[1] || !health.isOpenCodeReady || !health.openCodeRunning) process.exit(1);
-' "$version"
+if (health.openchamberRevision !== process.argv[2] || health.openchamberVersion !== process.argv[1] || !health.isOpenCodeReady || !health.openCodeRunning) process.exit(1);
+' "$version" "$revision"
 curl -fsS "$base/" -o /dev/null
 test "$(curl -sS -o /dev/null -w '%{http_code}' "$base/api/session")" = 401
 backup=$(basename "$VERTRA_HOME"/.project-backups/*.tar.gz)

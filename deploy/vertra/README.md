@@ -1,12 +1,33 @@
 # OpenChamber 2.12 on Vertra Cloud
 
-The existing Vertra app follows `main` with automatic deployments. It has 2,048 MB of RAM. GitHub Actions builds the fork's web UI, server, CLI and SDK. The version in this folder's package.json applies to the Vertra build. Keep `ELECTRON_SKIP_BINARY_DOWNLOAD=1` and the private `OPENCHAMBER_UI_PASSWORD` in Vertra. The launcher refuses to expose the server without a password.
+The existing Vertra application follows `vertra-live` in `Personed/openchamber`.
+It has 2,048 MB of RAM. Keep `ELECTRON_SKIP_BINARY_DOWNLOAD=1` and the private
+`OPENCHAMBER_UI_PASSWORD` in Vertra. The launcher requires a password.
 
 ## Publish a build
 
-1. Push the source to a branch named `release/vertra-<version>`. The [Vertra web release workflow](https://github.com/Personed/openchamber/actions/workflows/vertra.yml) builds on Ubuntu. It checks the native OpenCode CLI, opens a terminal, verifies authentication and restores a fixture. Only the publish job on a release branch has write access. It stores the tested archive in a separate commit on `vertra-build/<run>-<attempt>`. Keep the branch for each deployed version.
-2. Copy the package commit and SHA-256 from the run summary to `vertracloud.config`. Use a fresh runtime directory for the new build and the same directory for START. Commit only the config and release instructions after the build. The PR checks the archive digest, compares the embedded source commit against the merge candidate and boots it again. Rebuild after any source change.
-3. Take a snapshot of the existing app before merging. Merge once checks pass. The host downloads the pinned archive, verifies it, installs the locked runtime dependencies and starts Bun in the foreground. Check the version at `/health` and both readiness indicators in the Vertra logs. To roll back the code, redeploy the previous successful version from Rollbacks. Restoring a whole Vertra snapshot also rolls back user data.
+Merge a tested PR to `main`. The [Vertra workflow](https://github.com/Personed/openchamber/actions/workflows/vertra.yml) builds the web UI, server, CLI and SDK. The version comes from this directory's package.json. The source commit identifies the exact build, so later commits can keep the same version. Run the workflow on `main` to retry. PRs and manual runs on other branches cannot publish.
+
+The Linux runner installs the packaged app into a fresh directory before it tests the native OpenCode CLI, a real terminal, authentication and backup recovery. Only the serialized publish job has write access. It checks the running release and skips stale builds. The four files it commits to `vertra-live` are the release manifest, two launch scripts and the tested archive. The Vertra webhook delivers those files together. No Vertra key goes into GitHub.
+
+Vertra keeps the commands saved in the dashboard. Set them once in Settings → General, with Bun 1.4, package.json as the main file, and automatic deploy following `vertra-live`.
+
+```sh
+# Build
+sh /app/deploy/production/install.sh
+# Start
+sh /app/deploy/production/launch.sh
+```
+
+The first cutover requires a healthy baseline on `vertra-live`. Seed it from the previous tested package, link the branch, and ensure its files have arrived before changing the dashboard commands. The baseline for this fork is 2.12.1 from source `5af61350f0ddc4b5fbcf4dd26e4ea0fda9aab206`. Only that build can pass the health check without a revision. Keep a private snapshot before any change to the data layout.
+
+## Recovery
+
+The host checks the archive digest, installs the frozen dependencies into the inactive runtime directory and switches the `active` file only on success. Reserve `/app/deploy/production` for these files. Project data stays in `/app/openchamber-home`. A restart can briefly interrupt requests.
+
+The workflow expects two consecutive healthy responses from [the public service](https://openchamber.sp1.vertraweb.app/health), ten seconds apart. It checks the version, source commit and both OpenCode flags. After ten minutes without confirmation it pushes the previous release tree as a new commit, checks recovery and reports the failed rollout. A concurrent change to the deployment branch prevents an automatic overwrite.
+
+If the host stops receiving pushes, a runner stops during a rollout, or the preflight check detects a mismatch, compare the release manifest on `vertra-live` with `/health`. Check Vertra's Activities and Rollbacks tabs. Restore the last working code on the host if needed and reconcile the branch with that release before retrying. A whole snapshot restore also rolls back user data.
 
 To refresh the runtime lock after a dependency or version change, run these commands from the checkout root after installing the workspace dependencies.
 
@@ -27,7 +48,7 @@ In the OpenChamber terminal, list the copies and restore one into a new director
 
 ```sh
 ls -lt "$HOME/.project-backups"
-bun /app/deploy/vertra-0d3f7e8f6340/backup.mjs restore ARCHIVE.tar.gz "$HOME/recovered"
+bun "/app/deploy/production/$(cat /app/deploy/production/active)/backup.mjs" restore ARCHIVE.tar.gz "$HOME/recovered"
 ```
 
 ## Watch the service

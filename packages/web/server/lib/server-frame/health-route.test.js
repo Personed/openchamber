@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import { registerHealthRoute, summarizeStartError } from './health-route.js';
@@ -80,6 +80,27 @@ describe('health route', () => {
       openCodeProxy: { state: 'unsupported-node', nodeVersion: '22.16.0' },
     });
     expect(JSON.stringify(response.body)).not.toMatch(/home\/me|4242|secret|ECONNREFUSED/);
+  });
+
+  it('only identifies a packaged Vertra build by a full public commit ID', async () => {
+    const revision = 'ab'.repeat(20);
+    const getHealth = async () => {
+      const app = express();
+      registerHealthRoute({ ...dependencies({ isLocalPeer: () => false }), app });
+      return (await request(app).get('/health').expect(200)).body;
+    };
+    try {
+      vi.stubEnv('OPENCHAMBER_VERTRA', '1');
+      vi.stubEnv('OPENCHAMBER_VERTRA_REVISION', revision);
+      expect(await getHealth()).toHaveProperty('openchamberRevision', revision);
+      vi.stubEnv('OPENCHAMBER_VERTRA_REVISION', '/private/path');
+      expect(await getHealth()).not.toHaveProperty('openchamberRevision');
+      vi.stubEnv('OPENCHAMBER_VERTRA_REVISION', revision);
+      vi.stubEnv('OPENCHAMBER_VERTRA', '0');
+      expect(await getHealth()).not.toHaveProperty('openchamberRevision');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('tells a non-local caller that OpenCode is the shared service', async () => {

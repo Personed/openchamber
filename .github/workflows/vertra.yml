@@ -1,19 +1,18 @@
 name: Vertra web release
 on:
   push:
-    branches: ['release/vertra-*']
-    paths-ignore: ['vertracloud.config', 'deploy/vertra/README.md']
+    branches: [main]
   workflow_dispatch:
   pull_request:
     branches: [main]
-    paths: ['vertracloud.config', 'deploy/vertra/**', '.github/workflows/vertra.yml']
+    paths: ['vertracloud.config', 'deploy/vertra/**', '.github/workflows/vertra.yml', 'packages/web/server/lib/server-frame/health-route.ts']
 
 permissions:
   contents: read
 
 jobs:
   package:
-    if: github.event_name != 'pull_request'
+    if: github.repository == 'Personed/openchamber'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -40,57 +39,45 @@ jobs:
       - name: Exercise recovery and assemble the production archive
         run: |
           set -euo pipefail
-          bun test deploy/vertra/backup.test.mjs
-          bun run --cwd packages/web vitest run server/lib/opencode/restart-resume.test.js server/lib/workflows/machine-agents.test.js
+          bun test deploy/vertra/*.test.mjs
+          grep -qx 'MEMORY=2048' vertracloud.config
+          grep -Fxq 'BUILD=sh /app/deploy/production/install.sh' vertracloud.config
+          grep -Fxq 'START=sh /app/deploy/production/launch.sh' vertracloud.config
+          bun run --cwd packages/web vitest run server/lib/server-frame/health-route.test.js server/lib/opencode/restart-resume.test.js server/lib/workflows/machine-agents.test.js
           node deploy/vertra/stage.mjs "$RUNNER_TEMP/runtime"
           echo "$GITHUB_SHA" > "$RUNNER_TEMP/runtime/source"
-          tar -czf "$RUNNER_TEMP/openchamber.tar.gz" -C "$RUNNER_TEMP/runtime" .
-          cd "$RUNNER_TEMP/runtime"
-          bun install --production --frozen-lockfile
+          bash deploy/vertra/bundle.sh "$RUNNER_TEMP/runtime" "$RUNNER_TEMP/release"
+          cp -R "$RUNNER_TEMP/release" "$RUNNER_TEMP/smoke"
+          cd "$RUNNER_TEMP/smoke"
           bash "$GITHUB_WORKSPACE/deploy/vertra/smoke.sh"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vertra
-          path: ${{ runner.temp }}/openchamber.tar.gz
+          path: ${{ runner.temp }}/release
           compression-level: 0
           if-no-files-found: error
 
   publish:
     needs: package
-    if: github.repository == 'Personed/openchamber' && startsWith(github.ref, 'refs/heads/release/vertra-') && github.event_name != 'pull_request'
+    if: github.repository == 'Personed/openchamber' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    concurrency:
+      group: vertra-live
+      queue: max
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           sparse-checkout: deploy/vertra
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: vertra
-      - name: Store the tested package under its immutable commit
+          path: ${{ runner.temp }}/release
+      - name: Promote the tested package and verify the public service
         run: |
           set -euo pipefail
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          blob=$(git hash-object -w openchamber.tar.gz)
-          tree=$(printf '100644 blob %s\topenchamber.tar.gz\n' "$blob" | git mktree)
-          commit=$(git commit-tree "$tree" -m "Vertra web build of $GITHUB_SHA")
-          git push origin "$commit:refs/heads/vertra-build/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          echo "Package commit $commit" >> "$GITHUB_STEP_SUMMARY"
-          sha256sum openchamber.tar.gz >> "$GITHUB_STEP_SUMMARY"
-
-  verify:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-      - name: Check the pinned archive and run the production entrypoint
-        run: |
-          set -euo pipefail
-          bash deploy/vertra/verify.sh
+          node deploy/vertra/promote.mjs "$RUNNER_TEMP/release"
