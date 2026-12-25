@@ -129,7 +129,6 @@ export const upgradeVertraOpenCode = async (binary: string, {
     if (await requireOpenCodeV2({ binary: extracted, args: [] }, { env }) !== version) {
       throw new Error('The installed OpenCode version does not match the requested release.');
     }
-    // Linux keeps the currently running inode valid; Reload will use the new executable.
     await fs.rename(extracted, binary);
   } finally {
     await fs.rm(workDirectory, { recursive: true, force: true });
