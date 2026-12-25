@@ -127,13 +127,13 @@ it('sends a real scoped resource request for a managed agent call, and replays i
   expect(writes).toEqual([{ title: input.title, head: branch, base: 'main', draft: true, maintainer_can_modify: false }]);
   expect(JSON.stringify([first.body, retry.body])).not.toContain(token);
   profileExpected = 'ci-read';
-  const ciInput = { action: 'github.ci.read' };
+  const ciInput = { action: 'github.ci.read', requiredChecks: ['test'] };
   state.message = { id: messageID, type: 'assistant', content: [{ type: 'tool', name: 'openchamber_github', id: 'call_ci', state: { status: 'running', input: ciInput } }] };
   const ci = await call({ ...payload, callID: 'call_ci', input: ciInput });
-  expect(ci.body).toMatchObject({ ok: true, data: { headSha: sha, state: 'failure', untrustedContent: true } });
+  expect(ci.body).toMatchObject({ ok: true, data: { headSha: sha, state: 'failure', unverifiedChecks: ['test'], untrustedContent: true } });
   ciConclusion = 'success';
   const retryCI = await call({ ...payload, callID: 'call_ci', input: ciInput });
-  expect(retryCI.body).toMatchObject({ ok: true, data: { headSha: sha, state: 'success' } });
+  expect(retryCI.body).toMatchObject({ ok: true, data: { headSha: sha, state: 'success', unverifiedChecks: [] } });
   expect(JSON.stringify([ci.body, retryCI.body])).not.toContain(token);
   const ledgerFiles = await fs.readdir(ledgerDirectory);
   expect(ledgerFiles.length).toBeGreaterThan(0);

@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { githubCiInput } from '../github/app-ci.js';
 import type { JsonValue } from '../shared/json-values.js';
 import type { AgentToolPayload } from './call-context.js';
 import type { ControlOptions } from '../openchamber-control/contracts.js';
@@ -29,12 +30,12 @@ const definitions = [
   ['github.issue.create', 'Create an issue', 'Create an issue with title and optional body in the approved repository', create],
   ['github.issue.update', 'Update own issue', 'Update an issue created by this task, by number, title and optional body', update],
   ['github.issue.comment', 'Comment on own issue', 'Comment on an issue created by this task; number and body', z.strictObject({ number, body: body.min(1) })],
-  ['github.ci.read', 'Read task branch CI', 'Read GitHub checks and workflow runs for the exact pushed HEAD of this task branch', empty],
+  ['github.ci.read', 'Read task branch CI', 'Check the pushed HEAD. Pass requiredChecks for exact job names that must succeed. Missing proof stays unknown. Inspect unverifiedChecks before waiting again.', githubCiInput],
 ] as const;
 export const GITHUB_AGENT_TOOL = toolName;
 export const GITHUB_AGENT_ACTION_DEFINITIONS = definitions.map(([action, title, description]) => ({ action, title, description }));
 export const GITHUB_AGENT_ACTIONS: readonly string[] = GITHUB_AGENT_ACTION_DEFINITIONS.map(({ action }) => action);
-export const GITHUB_AGENT_PARAMETERS = { number: { type: 'integer', minimum: 1 }, page: { type: 'integer', minimum: 1, maximum: 100 }, title: { type: 'string', maxLength: 200 }, body: { type: 'string', maxLength: 8000 }, paths: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 100 }, message: { type: 'string', maxLength: 2000 } };
+export const GITHUB_AGENT_PARAMETERS = { requiredChecks: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 256 }, maxItems: 100 }, number: { type: 'integer', minimum: 1 }, page: { type: 'integer', minimum: 1, maximum: 100 }, title: { type: 'string', maxLength: 200 }, body: { type: 'string', maxLength: 8000 }, paths: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 100 }, message: { type: 'string', maxLength: 2000 } };
 
 type GithubAgentCall = { sessionId: string; directory: string; callId: string; signal?: AbortSignal | undefined };
 export type GithubAgentExecutor = (action: string, input: Record<string, JsonValue | undefined>, context: GithubAgentCall) => Promise<JsonValue>;

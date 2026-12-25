@@ -158,6 +158,22 @@ ls -lt "$HOME/.project-backups"
 bun "/app/deploy/production/$(cat /app/deploy/production/active)/backup.mjs" restore ARCHIVE.tar.gz "$HOME/recovered"
 ```
 
+### Restoring a GitHub App checkout
+
+Restore places imported projects under `.recovered-github/repo-ID/checkout`
+in the new directory. This also applies to older backups. The original
+checkout history and edits in the copy remain available for
+inspection. An old import marker cannot authorize a different folder.
+
+1. Keep the restored copy separate. Use Add Project with the authorized
+   installation to import a clean copy on the replacement host.
+2. Compare the old commit, local branches and working tree with the new
+   checkout. Review untracked files separately. Reapply the selected changes,
+   preserving any unpublished commits and checking for conflicts.
+3. Run the project's tests and verify the remote before approving development
+   again. Keep the recovered directory until the work has been verified.
+   Leave the fresh checkout's Git metadata and import marker in place.
+
 ## Watch the service
 
 Every five minutes the foreground process checks OpenCode readiness and runs a short command inside a real PTY. A failure shortens the interval to 30 seconds. The log contains only the version and status of each component. OpenChamber's managed lifecycle handles OpenCode restarts.

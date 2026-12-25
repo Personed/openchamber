@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { writePrivateFileAtomic } from '../opencode/atomic-write.js';
 import { withSourceControlFileLock } from '../source-control/file-lock.js';
 import { digestMutationInput } from '../source-control/mutation-executor.js';
+import { githubCiInput } from './app-ci.js';
 import { GitHubAppError } from './app-api.js';
 import { readAgentHead } from './app-agent-git.js';
 import type { GithubAppAgentSnapshot } from './app-agent-policy.js';
@@ -30,7 +31,7 @@ const schemas = {
   'github.issue.create': textEdit,
   'github.issue.update': numberedEdit,
   'github.issue.comment': z.strictObject({ number: positiveId, body }),
-  'github.ci.read': z.strictObject({}),
+  'github.ci.read': githubCiInput,
 } as const;
 
 export const GITHUB_APP_AGENT_RESOURCE_ACTIONS = Object.freeze(Object.keys(schemas));
@@ -112,8 +113,8 @@ const checkSchema = z.object({
   conclusion: z.enum(['success','failure','neutral','cancelled','skipped','timed_out','action_required','stale','startup_failure']).nullable(),
 });
 const statusSchema = z.object({ id: positiveId, context: z.string().max(1_024), state: z.enum(['success','pending','error','failure']) });
-const runSchema = checkSchema.extend({ repository: z.object({ id: positiveId }), run_attempt: positiveId });
-const checkPage = z.object({ total_count: z.number().int().nonnegative(), check_runs: z.array(checkSchema).max(100) });
+const runSchema = checkSchema.extend({ check_suite_id: positiveId.nullish(), repository: z.object({ id: positiveId }), run_attempt: positiveId });
+const checkPage = z.object({ total_count: z.number().int().nonnegative(), check_runs: z.array(checkSchema.extend({ check_suite: z.object({ id: positiveId }).nullish() })).max(100) });
 const statusPage = z.object({ sha: shaSchema, total_count: z.number().int().nonnegative(), statuses: z.array(statusSchema).max(100) });
 const runPage = z.object({ total_count: z.number().int().nonnegative(), workflow_runs: z.array(runSchema).max(100) });
 
@@ -256,7 +257,7 @@ export function createGithubAppAgentResources({
     };
     const readCI = async () => {
       const headSha = await publishedHead();
-      const checks = [];
+      const checks: z.output<typeof checkPage>['check_runs'] = [];
       const statuses = [];
       const runs = [];
       for (const kind of ['checks','statuses','runs'] as const) {
@@ -293,13 +294,22 @@ export function createGithubAppAgentResources({
       if (new Set(checks.map(check => check.id)).size !== checks.length
         || new Set(statuses.map(status => status.id)).size !== statuses.length || new Set(runs.map(run => run.id)).size !== runs.length
         || await publishedHead() !== headSha) throw failure('GITHUB_APP_AGENT_TARGET_CHANGED');
-      const outcomes = [...checks, ...runs].map(item => item.status !== 'completed' ? 'pending'
+      const { requiredChecks = [] } = githubCiInput.parse(args);
+      const succeeded = (item: z.output<typeof checkSchema>) => item.status === 'completed' && item.conclusion === 'success';
+      const greenSuites = new Set(runs.filter(succeeded).map(run => run.check_suite_id));
+      const proven = new Set(checks.filter(succeeded).map(check => check.name));
+      for (const check of checks) if (!succeeded(check)) proven.delete(check.name);
+      const optional = (check: typeof checks[number]) => check.status === 'completed' && check.conclusion === 'skipped'
+        && check.check_suite != null && greenSuites.has(check.check_suite.id) && !requiredChecks.includes(check.name);
+      const unverifiedChecks = requiredChecks.filter(name => !proven.has(name)).map(redact);
+      const outcomes = [...checks.filter(check => !optional(check)), ...runs].map(item => item.status !== 'completed' ? 'pending'
         : item.conclusion === 'success' ? 'success'
           : item.conclusion === 'neutral' || item.conclusion === 'skipped' ? 'unknown' : 'failure');
+      if (unverifiedChecks.length) outcomes.push('unknown');
       outcomes.push(...statuses.map(item => item.state === 'error' ? 'failure' : item.state));
       const state = outcomes.includes('failure') ? 'failure' : outcomes.includes('pending') ? 'pending'
         : outcomes.length > 0 && outcomes.every(outcome => outcome === 'success') ? 'success' : 'unknown';
-      return { headSha, state, untrustedContent: true,
+      return { headSha, state, unverifiedChecks, untrustedContent: true,
         checks: checks.map(check => ({ ...check, name: redact(check.name) })),
         statuses: statuses.map(status => ({ ...status, context: redact(status.context) })),
         runs: runs.map(run => ({ ...run, name: redact(run.name) })),

@@ -87,6 +87,35 @@ export async function snapshot(home, now = Date.now()) {
   }
 }
 
+async function isDirectory(path) {
+  try { return (await lstat(path)).isDirectory(); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return false;
+  }
+}
+
+// Imported projects bind their authorization to a specific checkout. Keep
+// recovered history outside that namespace so a fresh import can own it.
+async function separateImports(destination) {
+  let directory = destination;
+  for (const part of ['OpenChamberProjects', 'github']) {
+    directory = join(directory, part);
+    if (!await isDirectory(directory)) return [];
+  }
+  const recovered = join(destination, '.recovered-github');
+  const projects = [];
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !/^repo-[1-9]\d*$/.test(entry.name)) continue;
+    const source = join(directory, entry.name);
+    if (!await isDirectory(join(source, 'checkout'))) continue;
+    if (!projects.length) await mkdir(recovered, { mode: 0o700 });
+    await rename(source, join(recovered, entry.name));
+    projects.push(entry.name);
+  }
+  return projects.sort();
+}
+
 export async function restore(home, name, destination) {
   const match = archive.exec(name);
   if (!match) throw new Error('Invalid backup name');
@@ -98,6 +127,7 @@ export async function restore(home, name, destination) {
   await mkdir(destination, { mode: 0o700 });
   try {
     await tar(['-xzf', file, '--no-same-owner'], destination);
+    return await separateImports(destination);
   } catch (error) {
     await rm(destination, { recursive: true, force: true });
     throw error;
@@ -107,5 +137,9 @@ export async function restore(home, name, destination) {
 if (import.meta.main) {
   const [, , command, name, destination] = process.argv;
   if (command !== 'restore' || !destination) throw new Error('Usage: bun backup.mjs restore ARCHIVE NEW_DIRECTORY');
-  await restore(homedir(), name, destination);
+  const projects = await restore(homedir(), name, destination);
+  if (projects.length) {
+    console.log('GitHub projects recovered under .recovered-github. Import each project again, then review and reapply local changes.');
+    for (const project of projects) console.log(join('.recovered-github', project, 'checkout'));
+  }
 }

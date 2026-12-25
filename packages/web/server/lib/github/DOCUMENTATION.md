@@ -594,3 +594,14 @@ callback boundary and timer-based resumption; App-specific PR event wake is
 not present. GitHub may independently launch workflows on a push or PR, so
 reviewed workflow configuration and protected refs without bypass remain
 operator prerequisites, not claims proven by the local approval form.
+
+### When a skipped job can be left out of the CI result
+
+An optional job omitted by a workflow condition can coexist with successful CI.
+Only omit a completed skipped check when its suite ID matches a successful
+workflow run for the same repository and published HEAD. The returned check
+list still includes it. A neutral check or a skipped check without that
+evidence stays inconclusive. The caller can supply exact job names in
+`requiredChecks`. Each needs an actual successful check. Missing or skipped
+names appear in `unverifiedChecks`. Failed and pending work takes precedence.
+This summary does not authorize merging or claim to reproduce branch rules.

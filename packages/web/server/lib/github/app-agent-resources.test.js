@@ -243,6 +243,31 @@ describe('managed GitHub agent resources', () => {
     await expect(f.execute('github.ci.read')).rejects.toMatchObject({ code: 'GITHUB_APP_AGENT_INVALID_RESPONSE' });
   });
 
+  it('allows an optional skipped job only in its successful suite and checks all requested names', async () => {
+    const f = fixture();
+    const build = { id: 5, name: 'build', head_sha: sha, status: 'completed', conclusion: 'success', check_suite: { id: 91 } };
+    const publish = { ...build, id: 6, name: 'publish', conclusion: 'skipped' };
+    const job = (extra) => f.responses.set(`GET ${base}/commits/${sha}/check-runs`, () => json({ total_count: 2, check_runs: [build, extra] }));
+    job(publish);
+    await expect(f.execute('github.ci.read')).resolves.toMatchObject({ state: 'unknown' });
+    f.responses.set(`GET ${base}/actions/runs`, () => json({ total_count: 1, workflow_runs: [{
+      id: 4, name: 'release', head_sha: sha, status: 'completed', conclusion: 'success', repository: { id: 20 }, run_attempt: 1, check_suite_id: 91,
+    }] }));
+    await expect(f.execute('github.ci.read')).resolves.toMatchObject({ state: 'success', checks: [build, publish] });
+    for (const missing of ['publish', 'tests']) {
+      await expect(f.execute('github.ci.read', { requiredChecks: ['build', missing] })).resolves.toMatchObject({ state: 'unknown', unverifiedChecks: [missing] });
+    }
+    await expect(f.execute('github.ci.read', { requiredChecks: ['build'] })).resolves.toMatchObject({ state: 'success' });
+    job({ ...publish, name: 'build' });
+    await expect(f.execute('github.ci.read', { requiredChecks: ['build'] })).resolves.toMatchObject({ state: 'unknown', unverifiedChecks: ['build'] });
+    job({ ...publish, check_suite: { id: 92 } });
+    await expect(f.execute('github.ci.read')).resolves.toMatchObject({ state: 'unknown' });
+    for (const [conclusion, state] of [['neutral', 'unknown'], ['failure', 'failure'], ['cancelled', 'failure']]) {
+      job({ ...publish, conclusion });
+      await expect(f.execute('github.ci.read')).resolves.toMatchObject({ state });
+    }
+  });
+
   it('requires reapproval if repository visibility changes before a managed operation', async () => {
     const f = fixture();
     f.catalog.authorizeRepository.mockResolvedValue({ repository: { ...repo, private: false }, identity, accessToken: scopeToken });
