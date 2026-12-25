@@ -12,6 +12,7 @@ import { registerUsageHistoryRoutes } from '../usage-history/routes.js';
 import { setWarmingDuration, setWarmingEnabled } from '../opencode/websearch-config.js';
 import { registerSourceControlRoutes } from '../source-control/routes.js';
 import { registerGithubAppRuntime } from '../github/app-runtime.js';
+import { isEnterpriseMode } from '../enterprise-mode.js';
 import { registerLinearRoutes } from '../linear/routes.js';
 import { registerTrackerRoutes } from '../trackers/routes.js';
 import { createExtensionTrackers } from '../trackers/extension-trackers.js';
@@ -173,7 +174,7 @@ type RouteDependencies =
   & Required<Pick<ScheduledTaskOptions, 'scheduledTaskService'>>
   & Pick<Parameters<typeof registerSkillRoutes>[1], 'sanitizeSkillCatalogs' | 'isUnsafeSkillRelativePath' | 'getOpenCodePort' | 'getManagedOpenCodeProcessEnv'>
   & {
-    themeRuntime: ThemeRoutesRuntime; magicPromptRuntime?: Parameters<typeof registerMagicPromptRoutes>[1]['runtime']; githubAppUiAuth: Parameters<typeof registerGithubAppRuntime>[1]['uiAuthController'];
+    themeRuntime: ThemeRoutesRuntime; magicPromptRuntime?: Parameters<typeof registerMagicPromptRoutes>[1]['runtime']; githubAppUiAuth: Parameters<typeof registerGithubAppRuntime>[1]['uiAuthController']; githubAppProjectDirectory?: (directory: string) => Promise<string | null>;
     settingsRuntime: Pick<SettingsRuntime, 'readSettingsFromDisk' | 'readSettingsFromDiskMigrated' | 'persistSettings' | 'persistResolvedSettings' | 'watchSettingsFiles' | 'reconcileExternalSettings' | 'subscribeSettingsChanges' | 'takeSetAsideSettingsFiles'>;
     fs: typeof import('node:fs');
     formatSettingsResponse: ReturnType<typeof createSettingsHelpers>['formatSettingsResponse'];
@@ -248,12 +249,12 @@ export const createFeatureRoutesRuntime = (dependencies: FeatureRuntimeDependenc
     }
     return smallModelService;
   };
-
   let walkthroughService: WalkthroughRouteService | null = null;
   let walkthroughBindingService: ReturnType<typeof registerSourceControlRoutes> | null = null;
   let magicPrompts: ReturnType<typeof registerMagicPromptRoutes> | null = null;
   let gitRepositoryCredentialRuntime: ReturnType<typeof createGitRepositoryCredentialRuntime> | null = null;
   let networkOperations: ReturnType<typeof createNetworkOperations> | null = null;
+  let githubAppRuntime: ReturnType<typeof registerGithubAppRuntime> | null = null;
   let gitWorktreeCreation: ReturnType<typeof registerGitRoutes> | null = null;
   const getWalkthroughService = async () => {
     if (!walkthroughService) {
@@ -282,7 +283,6 @@ export const createFeatureRoutesRuntime = (dependencies: FeatureRuntimeDependenc
     }
     return walkthroughService;
   };
-
   const hydrateBoundCheckout = async ({ directory, parentDirectory, parentRemoteName }: { directory: string; parentDirectory: string; parentRemoteName: string }) => {
     if (!(networkOperations?.hydrateBoundCheckout instanceof Function)
       || !(walkthroughBindingService?.get instanceof Function)) {
@@ -620,7 +620,7 @@ export const createFeatureRoutesRuntime = (dependencies: FeatureRuntimeDependenc
       onItemRefresh: (provider, item) => trackedItemsService?.refreshItem(provider, item),
     });
     app.use((req, res, next) => { providerReadCache.middleware(req, res, next); });
-    registerGithubAppRuntime(app, { dataDir: openchamberDataDir, homeDirectory: os.homedir(), gitBinary, uiAuthController: routeDependencies.githubAppUiAuth, isRuntimeAvailable: openCodeSharesFilesystem, getNetworkOperations: () => networkOperations });
+    githubAppRuntime = registerGithubAppRuntime(app, { dataDir: openchamberDataDir, homeDirectory: os.homedir(), gitBinary, uiAuthController: routeDependencies.githubAppUiAuth, isRuntimeAvailable: openCodeSharesFilesystem, getNetworkOperations: () => networkOperations, resolveProjectDirectory: routeDependencies.githubAppProjectDirectory, isAgentRuntimeAvailable: () => isManagedOpenCode() && openCodeSharesFilesystem() && !isEnterpriseMode(), isAgentControlEnabled: async () => { const settings = await routeDependencies.settingsRuntime.readSettingsFromDiskMigrated(); return Boolean(settings && settings.agentControlToolEnabled !== false); } });
     walkthroughBindingService = registerSourceControlRoutes(app, {
       onMutationSucceeded: (mutation: Parameters<NonNullable<RouteDependencies['mergeFollowRuntime']>['onMutationSucceeded']>[0]) => mergeFollowRuntime?.onMutationSucceeded(mutation),
       onMutationStarting: (mutation: Parameters<NonNullable<RouteDependencies['mergeFollowRuntime']>['onMutationStarting']>[0]) => mergeFollowRuntime?.onMutationStarting(mutation) ?? null,
@@ -977,9 +977,9 @@ export const createFeatureRoutesRuntime = (dependencies: FeatureRuntimeDependenc
     });
     registerEnvironmentRoutes(app, { store: environmentStore, runtime: environmentRuntime, listProjects: listConfiguredProjects, readClaudeConfigDir: () => environmentRuntime.forClaudeQuota().CLAUDE_CONFIG_DIR, isManagedOpenCode, openCodeSharesFilesystem, onClaudeConfigChanged: () => announceChange('openchamber:quota-credentials-changed') });
   };
-
   return {
     registerRoutes,
+    executeGithubAgentAction: (...args: Parameters<ReturnType<typeof registerGithubAppRuntime>['executeAgentAction']>) => { if (!githubAppRuntime) throw new Error('Managed GitHub development unavailable'); return githubAppRuntime.executeAgentAction(...args); },
     hydrateBoundCheckout,
     createChangeRequestWorktree,
     publishRepositoryCredentialEndpoint: async () => { await gitRepositoryCredentialRuntime?.publish(); },

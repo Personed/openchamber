@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { githubAppProfileSchema, type GitHubAppProfile, type GitHubAppGrantIdentity } from './app-permissions.js';
 import type { Application, QueryValue, RequestHandler, Response as RouteResponse } from '../shared/http-contracts.js';
 
 const API_ORIGIN = 'https://api.github.com';
@@ -15,6 +16,8 @@ const failures = {
   GITHUB_APP_INSTALLATION_UNAVAILABLE: [403, 'GitHub App installation access is unavailable'],
   GITHUB_APP_REPOSITORY_UNAVAILABLE: [403, 'GitHub App repository access is unavailable'],
   GITHUB_APP_ACCESS_DENIED: [403, 'GitHub refused the catalog request'],
+  GITHUB_APP_DEVELOPMENT_REQUIRED: [403, 'Authorize GitHub App development access first'],
+  GITHUB_APP_PERMISSION_MISMATCH: [403, 'Review and approve the GitHub App permissions on GitHub'],
   GITHUB_APP_RATE_LIMITED: [429, 'GitHub rate limit reached. Try again later'],
   GITHUB_APP_AUTHORIZATION_CHANGED: [409, 'GitHub App authorization changed. Refresh the repository list'],
   GITHUB_APP_CATALOG_UNAVAILABLE: [502, 'GitHub repository catalog is temporarily unavailable'],
@@ -34,6 +37,8 @@ const publicError = (error: Error | null) => {
       case 'GITHUB_APP_INSTALLATION_UNAVAILABLE':
       case 'GITHUB_APP_REPOSITORY_UNAVAILABLE':
       case 'GITHUB_APP_ACCESS_DENIED':
+      case 'GITHUB_APP_DEVELOPMENT_REQUIRED':
+      case 'GITHUB_APP_PERMISSION_MISMATCH':
       case 'GITHUB_APP_RATE_LIMITED':
       case 'GITHUB_APP_AUTHORIZATION_CHANGED':
       case 'GITHUB_APP_STORAGE_UNAVAILABLE':
@@ -75,12 +80,17 @@ export type GithubAppRepository = Omit<z.output<typeof repositorySchema>, 'owner
 type GithubAppInstallation = z.output<typeof installationSchema>;
 
 type AuthService = {
+  getAgentGrantIdentity(): Promise<GitHubAppGrantIdentity>;
   getAccessToken(): Promise<string>;
   getCatalogOwnerId(expectedCatalogToken: string): Promise<number>;
-  getRepositoryAccessToken(installationId: number, targetId: number, repositoryId: number, expectedCatalogToken: string, expectedRepository: { owner: string; name: string }): Promise<string>;
+  getRepositoryAccessToken(installationId: number, targetId: number, repositoryId: number, expectedCatalogToken: string, expectedRepository: { owner: string; name: string }, profile?: GitHubAppProfile): Promise<string>;
   invalidateAccessToken?(expectedToken: string): Promise<void>;
 };
 type CatalogPage<Item> = { items: Item[]; nextPage: number | null };
+type RepositoryCredential = { repository: GithubAppRepository; accessToken: string };
+type AgentRepositoryCredential = RepositoryCredential & { identity: GitHubAppGrantIdentity };
+const sameIdentity = (a: GitHubAppGrantIdentity, b: GitHubAppGrantIdentity) => a.appId === b.appId
+  && a.userId === b.userId && a.grantEpoch === b.grantEpoch && a.mode === b.mode;
 
 const requestIdSchema = z.union([idSchema, z.string().regex(/^[1-9]\d*$/).transform(Number)]).pipe(idSchema);
 const positiveId = (input: QueryValue | number | undefined) => {
@@ -199,16 +209,35 @@ export const createGithubAppCatalog = (auth: AuthService, { fetchImpl = fetch }:
     }
     throw catalogError('GITHUB_APP_REPOSITORY_UNAVAILABLE');
   };
-  const authorizeRepository = async (installationId: number, repositoryId: number) => {
+  const agentIdentity = async () => {
+    let identity: GitHubAppGrantIdentity;
+    try { identity = await auth.getAgentGrantIdentity(); }
+    catch (error) { throw publicError(error instanceof Error ? error : null); }
+    if (identity.mode !== 'development') throw catalogError('GITHUB_APP_DEVELOPMENT_REQUIRED');
+    return identity;
+  };
+  async function authorizeRepository(installationId: number, repositoryId: number, profile?: 'clone'): Promise<RepositoryCredential>;
+  async function authorizeRepository(installationId: number, repositoryId: number, profile: Exclude<GitHubAppProfile, 'clone'>): Promise<AgentRepositoryCredential>;
+  async function authorizeRepository(installationId: number, repositoryId: number, profile: GitHubAppProfile = 'clone'): Promise<RepositoryCredential | AgentRepositoryCredential> {
+    if (!githubAppProfileSchema.safeParse(profile).success) throw catalogError('GITHUB_APP_INVALID_REQUEST');
     const { repository, installation, catalogToken, ownerId } = await findAuthorizedRepository(installationId, repositoryId);
     await assertCurrentAuthority(catalogToken, ownerId);
+    if (profile !== 'clone' && repository.archived && ['contents-write', 'issue-write', 'pull-write'].includes(profile)) {
+      throw catalogError('GITHUB_APP_REPOSITORY_UNAVAILABLE');
+    }
+    const identity = profile === 'clone' ? null : await agentIdentity();
     let scoped: string;
-    try { scoped = await auth.getRepositoryAccessToken(installation.id, installation.account.id, repository.id, catalogToken, { owner: repository.owner, name: repository.name }); }
-    catch (error) { throw publicError(error instanceof Error ? error : null); }
+    const coordinates = { owner: repository.owner, name: repository.name };
+    try {
+      scoped = profile === 'clone'
+        ? await auth.getRepositoryAccessToken(installation.id, installation.account.id, repository.id, catalogToken, coordinates)
+        : await auth.getRepositoryAccessToken(installation.id, installation.account.id, repository.id, catalogToken, coordinates, profile);
+    } catch (error) { throw publicError(error instanceof Error ? error : null); }
     if (!scoped || scoped === catalogToken || /[\r\n\0]/.test(scoped)) throw catalogError('GITHUB_APP_REPOSITORY_UNAVAILABLE');
     await assertCurrentAuthority(catalogToken, ownerId);
-    return { repository, accessToken: scoped };
-  };
+    if (identity && !sameIdentity(identity, await agentIdentity())) throw catalogError('GITHUB_APP_AUTHORIZATION_CHANGED');
+    return identity ? { repository, accessToken: scoped, identity } : { repository, accessToken: scoped };
+  }
   return Object.freeze({
     listInstallations: async (page = 1) => {
       const requested = pageOf(page);

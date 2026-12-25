@@ -5,21 +5,26 @@ import { z } from 'zod';
 import { acceptsSecretVersion, createPluginSecretVault, type PluginSecretVault } from '../guests/plugin-secret-vault.js';
 import { writePrivateFileAtomic } from '../opencode/atomic-write.js';
 import { withSourceControlFileLock } from '../source-control/file-lock.js';
+import { githubAppModeSchema } from './app-permissions.js';
 
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const text = z.string().min(1).max(8192).refine(value => value.trim() === value && !/[\0\r\n]/.test(value));
 const login = z.string().min(1).max(256).regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/);
 const credentialsSchema = z.object({
   app: z.object({
-    id, slug: login, clientId: text, clientSecret: text,
+    id, slug: login, clientId: text, clientSecret: text, mode: githubAppModeSchema.optional(),
     owner: z.object({ id, login, type: z.enum(['User', 'Organization']) }).strict(),
   }).strict(),
   authorization: z.object({
     user: z.object({ id, login }).strict(),
     accessToken: text, refreshToken: text,
     expiresAt: id, refreshTokenExpiresAt: id,
+    mode: githubAppModeSchema.optional(), grantEpoch: z.string().regex(/^[A-Za-z0-9_-]{43}$/).optional(),
   }).strict().optional(),
-}).strict();
+}).strict().refine(({ app, authorization }) => !authorization || (
+  (authorization.mode === undefined) === (authorization.grantEpoch === undefined)
+  && (authorization.mode !== 'development' || app.mode === 'development')
+));
 
 export type GitHubAppCredentials = z.infer<typeof credentialsSchema>;
 

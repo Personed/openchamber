@@ -578,3 +578,19 @@ The browser owner registers a private App for one GitHub account (personal or or
 ### Why a separate App grant
 
 An ordinary GitHub OAuth account can hold a broader `repo` scope, and a GitHub App installation token alone could access repositories the requesting user cannot. The App user grant proves the intersection and the scoped token narrows the credential used for Git transfer. The complete import and later push/read actions remain separate decisions; a user can still configure existing Source Control accounts using their normal workflow. An interrupted external registration may leave an App in GitHub's settings; the host does not silently remove remote Apps.
+
+## Managed App development
+
+The read-only import path remains separate from optional development consent.
+The owner-only policy binds a live App grant, installation, repository, default
+branch, visibility and the registered imported checkout. The managed agent
+tool admits scoped branch preparation, explicit-path commits, non-forced push,
+draft pull requests, own issues and exact-head CI. The app runtime composes
+policy, Git and resource services once, rechecking managed runtime and host
+control availability at authorization. Enterprise and non-managed runtimes
+refuse agent writes. The existing legacy OAuth/CLI account remains separate
+and is never a fallback for App actions. See the agent-tool module for the
+callback boundary and timer-based resumption; App-specific PR event wake is
+not present. GitHub may independently launch workflows on a push or PR, so
+reviewed workflow configuration and protected refs without bypass remain
+operator prerequisites, not claims proven by the local approval form.
