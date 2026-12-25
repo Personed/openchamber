@@ -48,3 +48,40 @@ test('recovers edits and git history to a fresh directory and preserves the last
   await expect(restore(home, saved[2], join(home, 'other'))).rejects.toThrow('Checksum');
   await expect(restore(home, '../' + saved[1], restored)).rejects.toThrow('Invalid');
 });
+
+test('restores imported repositories beside a clean import location, preserving edits and refusing destination links', async () => {
+  const managed = 'OpenChamberProjects/github';
+  const repo = 'repo-77';
+  const source = join(home, managed, repo, 'checkout');
+  await mkdir(root, { recursive: true });
+  await mkdir(join(source, '.git'), { recursive: true });
+  await mkdir(join(home, '.config/openchamber'), { recursive: true });
+  await writeFile(join(home, '.config/openchamber/settings.json'), JSON.stringify({ projects: [{ path: join(home, managed) }] }));
+  await writeFile(join(source, '.git/HEAD'), 'ref: refs/heads/topic');
+  await writeFile(join(source, 'edit.txt'), 'local changes');
+  await writeFile(join(source, '../.openchamber-github-import.json'), 'old');
+  await symlink(root, join(home, managed, 'repo-80'));
+  await mkdir(join(home, managed, 'repo-81'));
+  await symlink(root, join(home, managed, 'repo-81/checkout'));
+  await mkdir(join(home, managed, 'other'));
+  const name = await snapshot(home);
+  expect(await restore(home, name, restored)).toEqual(['repo-77']);
+  const copy = join(restored, '.recovered-github', repo, 'checkout');
+  expect(await readFile(join(copy, '.git/HEAD'), 'utf8')).toBe('ref: refs/heads/topic');
+  expect(await readFile(join(copy, 'edit.txt'), 'utf8')).toBe('local changes');
+  expect(await readdir(join(restored, managed))).toEqual(expect.arrayContaining(['other', 'repo-80', 'repo-81']));
+  await mkdir(join(restored, managed, repo));
+  expect(await readFile(join(source, 'edit.txt'), 'utf8')).toBe('local changes');
+});
+
+test('leaves a restored path through a symlink alone', async () => {
+  await mkdir(root, { recursive: true });
+  await mkdir(join(home, 'OpenChamberProjects'), { recursive: true });
+  await mkdir(join(home, '.config/openchamber'), { recursive: true });
+  await writeFile(join(home, '.config/openchamber/settings.json'), JSON.stringify({ projects: [{ path: 'OpenChamberProjects' }] }));
+  await mkdir(join(root, 'repo-42/checkout'), { recursive: true });
+  await symlink(root, join(home, 'OpenChamberProjects/github'));
+  const name = await snapshot(home);
+  expect(await restore(home, name, restored)).toEqual([]);
+  expect((await stat(join(root, 'repo-42/checkout'))).isDirectory()).toBe(true);
+});
