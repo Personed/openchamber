@@ -38,6 +38,23 @@ node deploy/vertra/stage.mjs "$stage" --manifests
 cp "$stage/bun.lock" deploy/vertra/bun.lock
 ```
 
+## Update OpenCode
+
+The launcher seeds the native OpenCode CLI from the tested package into
+`/app/openchamber-home/.openchamber-vertra/bin/opencode` once. Later releases keep
+that executable. In Settings → OpenChamber → About, choose the OpenCode update
+and then Reload. The Vertra updater downloads the exact Linux x64 baseline
+package corresponding to the latest stable OpenCode 2 release from npm,
+verifies its published SHA-512 integrity and executable version, and atomically
+replaces the persistent executable. A failed download, invalid archive or
+version check does not change the current binary. It does not perform a global
+package-manager install or rebuild the OpenChamber UI on the host. Reload
+restarts the managed OpenCode server with the new binary.
+
+The runtime archive still contains the initial pinned binary for new
+installations. OpenChamber release rollback does not downgrade a separately
+updated OpenCode; the OpenCode version is managed independently.
+
 ## Restore projects
 
 The service keeps its existing home at `/app/openchamber-home`. Project archives include `workspaces` and registered project directories under non-hidden folders of that home. They include uncommitted changes, Git history and local project secrets. The archive omits `node_modules`, symlink targets and host settings. Keep archives private. Local copies share the same disk as the application. Use a Vertra snapshot for a full recovery of the service, including OpenCode data.

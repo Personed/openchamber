@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
-import { requireOpenCodeV2 } from './compatibility.js';
+import { isOpenCodeOlderThan, requireOpenCodeV2 } from './compatibility.js';
 
 const INSTALL_TIMEOUT_MS = 5 * 60_000;
 const NPM_REGISTRY = 'https://registry.npmjs.org';
@@ -84,8 +84,8 @@ const prepareInstallerScript = async ({ version, workDirectory, env, fetchImpl }
   return () => runInstaller(script, version, env);
 };
 
-const prepareWindowsBinary = async ({ version, arch, directory, workDirectory, fetchImpl, tarCommand }: WindowsBinaryOptions) => {
-  const metadataResponse = await fetchImpl(`${NPM_REGISTRY}/${windowsPackage(arch).replace('/', '%2F')}/${version}`, { signal: AbortSignal.timeout(15_000) });
+const extractNativeBinary = async ({ version, packageName, filename, workDirectory, fetchImpl, tarCommand }: Pick<WindowsBinaryOptions, 'version' | 'workDirectory' | 'fetchImpl' | 'tarCommand'> & { packageName: string; filename: string }) => {
+  const metadataResponse = await fetchImpl(`${NPM_REGISTRY}/${packageName.replace('/', '%2F')}/${version}`, { signal: AbortSignal.timeout(15_000) });
   if (!metadataResponse.ok) throw new Error('Could not resolve the OpenCode v2 package.');
   const { dist } = packageDistSchema.parse(await metadataResponse.json());
   if (new URL(dist.tarball).origin !== NPM_REGISTRY) throw new Error('The OpenCode v2 package is not served by the npm registry.');
@@ -100,9 +100,39 @@ const prepareWindowsBinary = async ({ version, arch, directory, workDirectory, f
   await fs.writeFile(archivePath, archive);
   await fs.mkdir(extractDirectory);
   await extractArchive(tarCommand, archivePath, extractDirectory);
-  const extracted = path.join(extractDirectory, 'package', 'bin', 'opencode.exe');
-  await fs.access(extracted).catch(() => { throw new Error('The OpenCode v2 package does not contain opencode.exe.'); });
+  const extracted = path.join(extractDirectory, 'package', 'bin', filename);
+  const entry = await fs.lstat(extracted).catch(() => null);
+  if (!entry?.isFile()) throw new Error('The OpenCode v2 package does not contain the native executable.');
+  return extracted;
+};
+
+const prepareWindowsBinary = async ({ version, arch, directory, workDirectory, fetchImpl, tarCommand }: WindowsBinaryOptions) => {
+  const extracted = await extractNativeBinary({ version, packageName: windowsPackage(arch), filename: 'opencode.exe', workDirectory, fetchImpl, tarCommand });
   return () => fs.copyFile(extracted, path.join(directory, 'opencode.exe'));
+};
+
+export const upgradeVertraOpenCode = async (binary: string, {
+  env = process.env, fetchImpl = fetch,
+}: Pick<OpenCodeV2InstallOptions, 'env' | 'fetchImpl'> = {}) => {
+  const current = await requireOpenCodeV2({ binary, args: [] }, { env });
+  const releaseResponse = await fetchImpl(`${NPM_REGISTRY}/@opencode%2Fcli/latest`, { signal: AbortSignal.timeout(15_000) });
+  if (!releaseResponse.ok) throw new Error('Could not resolve the OpenCode v2 release.');
+  const { version } = releaseSchema.parse(await releaseResponse.json());
+  if (!isOpenCodeOlderThan(current, version)) return;
+  const workDirectory = await fs.mkdtemp(path.join(path.dirname(binary), '.upgrade-'));
+  try {
+    const extracted = await extractNativeBinary({
+      version, packageName: '@opencode/cli-linux-x64-baseline', filename: 'opencode',
+      workDirectory, fetchImpl, tarCommand: 'tar',
+    });
+    await fs.chmod(extracted, 0o755);
+    if (await requireOpenCodeV2({ binary: extracted, args: [] }, { env }) !== version) {
+      throw new Error('The installed OpenCode version does not match the requested release.');
+    }
+    await fs.rename(extracted, binary);
+  } finally {
+    await fs.rm(workDirectory, { recursive: true, force: true });
+  }
 };
 
 export const installOpenCodeV2 = async ({
