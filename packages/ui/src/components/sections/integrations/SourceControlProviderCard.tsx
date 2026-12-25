@@ -24,6 +24,7 @@ import {
   providerSettingsCopy,
 } from '@/components/sections/openchamber/sourceControlProviderSettings';
 import { IntegrationCatalogCard } from './IntegrationCatalogCard';
+import { GitHubAppInstallationSection } from './GitHubAppInstallationSection';
 
 export const SourceControlProviderCard: React.FC<{ descriptor: SourceControlProviderDescriptor }> = ({ descriptor }) => {
   const { t } = useI18n();
@@ -177,6 +178,7 @@ export const SourceControlProviderCard: React.FC<{ descriptor: SourceControlProv
         {legacyFlow ? (
           <>
             <GitHubComAccountSection />
+            {descriptor.id === 'github' && open ? <GitHubAppInstallationSection /> : null}
             <SettingsControlGroup title={t(copy.instancesTitle)} contentClassName="space-y-3">
               {instanceSetup}
             </SettingsControlGroup>

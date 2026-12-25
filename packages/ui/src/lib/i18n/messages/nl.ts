@@ -93,6 +93,8 @@ import { integrationsCatalogI18n } from './integrations-catalog.i18n';
 import { diffFindI18n } from './diff-find.i18n';
 import { diffReviewedI18n } from './diff-reviewed.i18n';
 import { gitRepositoriesI18n } from './git-repositories.i18n';
+import { githubAppSettingsI18n } from './github-app-settings.i18n';
+import { githubProjectImportI18n } from './github-project-import.i18n';
 import { contextWindowI18n } from './context-window.i18n';
 import { usageHistoryI18n } from './usage-history.i18n';
 import { markdownOutlineI18n } from './markdown-outline.i18n';
@@ -336,6 +338,8 @@ export const dict: LocaleDictionary = {
   ...diffFindI18n['nl'],
   ...diffReviewedI18n['nl'],
   ...gitRepositoriesI18n['nl'],
+  ...githubAppSettingsI18n['nl'],
+  ...githubProjectImportI18n['nl'],
   ...contextWindowI18n['nl'],
   ...usageHistoryI18n['nl'],
   ...markdownOutlineI18n['nl'],

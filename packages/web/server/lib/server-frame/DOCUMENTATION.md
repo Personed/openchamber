@@ -196,3 +196,5 @@ an authoritative loopback callback URL even when OpenChamber binds port `0`.
 The external plugin's bridge is published as soon as the listener binds
 (`../opencode/DOCUMENTATION.md`, *Why the external plugin's bridge file is
 written before the skills are collected*).
+
+GitHub App project import routes register before the Source Control provider fallback. Unlike a normal provider, their pre-project catalog uses its own protected App grant. The two exact `/auth/github-app/manifest` and `/auth/github-app/oauth` callbacks are outside the API auth gate because the normal UI cookie is Strict. Each can only stage a transaction matched by the callback-scoped cookie and state; credential exchange happens in the authenticated same-origin completion route with its separate browser cookie. Import delegates to the canonical Git network-operation runtime initialized during feature setup, so there is no parallel clone implementation.

@@ -8,7 +8,7 @@ import { helperShellCommand } from './helper-launch.js';
 import type { createGitCredentialResolver } from './credential-resolver.js';
 
 type CredentialEndpoint = ReturnType<typeof normalizeGitCredentialEndpoint>;
-type HttpsCredential = Extract<Awaited<ReturnType<ReturnType<typeof createGitCredentialResolver>['resolve']>>, { transport: 'https' }>;
+type HttpsCredential = Pick<Extract<Awaited<ReturnType<ReturnType<typeof createGitCredentialResolver>['resolve']>>, { transport: 'https' }>, 'mode' | 'transport' | 'username' | 'password' | 'allowedEndpoint'>;
 interface BrokerLease {
   operationId: string;
   endpoints: readonly CredentialEndpoint[];

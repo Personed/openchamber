@@ -55,6 +55,41 @@ The runtime archive still contains the initial pinned binary for new
 installations. OpenChamber release rollback does not downgrade a separately
 updated OpenCode; the OpenCode version is managed independently.
 
+## GitHub App project import
+
+The private, read-only GitHub App integration is configured in Settings →
+Integrations → GitHub. It is separate from the existing GitHub account used
+for pushing changes and pull requests. A private App can be installed only
+on its owning GitHub user or organization; choose the repositories explicitly.
+The Add Project picker lists only repositories authorized to both the App and
+its signed-in GitHub user. Import requires a fresh authorization check and a
+short-lived token scoped to the selected repository. Existing clones remain on
+the server after disconnecting the App.
+
+Before enabling the App in a hosted instance, set
+`OPENCHAMBER_GITHUB_APP_ORIGIN=https://openchamber.sp1.vertraweb.app` (use the
+actual canonical HTTPS address for another instance). GitHub callbacks use
+that origin. Keep the existing password-protected browser session. If TLS
+terminates at a non-loopback reverse proxy, configure
+`OPENCHAMBER_TRUSTED_PROXIES` using only the verified proxy address or its
+provider-documented narrow range; never trust arbitrary client forwarding
+headers or all addresses. The setup refuses untrusted requests and bearer
+clients; use the direct HTTPS browser for initial registration.
+
+Registration and authorization require the existing protected vault. For a
+headless host, follow [Plugin secrets on a server](../../packages/web/README.md#plugin-secrets-on-a-server): mount a dedicated random 32-byte key encoded as 64
+hexadecimal characters, readable only by the service user (mode `0400`),
+outside the OpenChamber data directory. Set `OPENCHAMBER_PLUGIN_KEY_FILE` to
+that file's absolute path, not the key itself. Persist the key separately
+from the encrypted vault and retain it across releases. Do not commit the key
+or put it in project archives. If a suitable mount or trusted proxy cannot be
+verified, the App setup remains unavailable rather than storing credentials
+as plaintext or weakening authentication. These requirements must be verified
+on Vertra before registering a real App; no secret is provisioned by the
+release workflow. A shared service UID is not isolation from arbitrary host
+processes. Whole-host snapshots can contain both encrypted data and key, and
+project archives can contain private cloned code: keep backups private.
+
 ## Restore projects
 
 The service keeps its existing home at `/app/openchamber-home`. Project archives include `workspaces` and registered project directories under non-hidden folders of that home. They include uncommitted changes, Git history and local project secrets. The archive omits `node_modules`, symlink targets and host settings. Keep archives private. Local copies share the same disk as the application. Use a Vertra snapshot for a full recovery of the service, including OpenCode data.

@@ -27,8 +27,6 @@ import { useMobileAppActions } from '@/apps/mobileAppContext';
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
-  DialogTitle,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -37,6 +35,10 @@ import { useProjectsStore } from '@/stores/useProjectsStore';
 import { browseListMemory, getBrowseParentPath, initialBrowseQuery, isRootedBrowseQuery, joinBrowsePath, projectBrowsePlaces, resolveBrowseQuery, trimTrailingSeparators } from './directoryExplorerStart';
 import { getDirectoryPickerLabelKey } from './directoryExplorerLabels';
 import { useOpenCodeProjects } from './project-import/useOpenCodeProjects';
+import { GitHubProjectPicker } from './project-import/GitHubProjectPicker';
+import { useGitHubProjectStatus } from '@/hooks/useGitHubProjectImport';
+import { ProjectSourceNavigation, type ProjectSourcePlace } from './project-import/ProjectSourceNavigation';
+import { useOpenSourceControlSettings } from '@/hooks/useOpenSourceControlSettings';
 import { formatShortcutForDisplay } from '@/lib/shortcuts';
 import { useUIStore } from '@/stores/useUIStore';
 import { useGitIdentitiesStore } from '@/stores/useGitIdentitiesStore';
@@ -52,7 +54,6 @@ import { useDeviceInfo } from '@/lib/device';
 import { handleDropdownNavigationKey } from '@/components/ui/dropdown-navigation';
 import { MobileOverlayPanel } from '@/components/ui/MobileOverlayPanel';
 import { Icon } from "@/components/icon/Icon";
-import type { IconName } from "@/components/icon/icons";
 import { opencodeClient } from '@/lib/opencode/client';
 import { useI18n } from '@/lib/i18n';
 import {
@@ -79,7 +80,7 @@ type BrowseRow = {
   linkTarget: { label: string; path: string } | null;
 };
 
-type ExplorerView = 'folder' | 'opencode' | 'clone';
+type ExplorerView = 'folder' | 'opencode' | 'clone' | 'github';
 
 const LOADING_MESSAGE_DELAY_MS = 200;
 
@@ -214,15 +215,22 @@ export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = (
   const [isAddingProject, setIsAddingProject] = React.useState(false);
   const isConfirming = isAddingProject;
   const [isOpeningFinder, setIsOpeningFinder] = React.useState(false);
-  const [requestedView, setRequestedView] = React.useState<ExplorerView>('folder');
+  const [requestedView, setRequestedView] = React.useState<ExplorerView | null>(null);
   const [cloneRemoteUrl, setCloneRemoteUrl] = React.useState('');
   const [identityChoice, setIdentityChoice] = React.useState<{ key: string; id: string } | null>(null);
   const cloneController = React.useRef<AbortController | null>(null);
+  const sourceRuntime = React.useRef(runtimeKey);
   const openCodeProjects = useOpenCodeProjects(open && !runtime.isVSCode && !onProjectAdded, runtimeKey);
-  const view = requestedView === 'opencode' && openCodeProjects.length === 0 ? 'folder' : requestedView;
+  const canUseGitHub = !runtime.isVSCode && !onProjectAdded;
+  const github = useGitHubProjectStatus(open && canUseGitHub, runtimeKey);
+  const initialView = requestedView ?? (github.status === 'connected' ? 'github' : 'folder');
+  const view = (initialView === 'opencode' && openCodeProjects.length === 0) || (initialView === 'github' && !canUseGitHub) ? 'folder' : initialView;
+  const isGitHubView = view === 'github';
+  const lockView = () => setRequestedView(previous => previous ?? view);
+  const openSourceControlSettings = useOpenSourceControlSettings();
   const isCloneMode = view === 'clone';
   const isOpenCodeView = view === 'opencode';
-  const canSelect = !onProjectAdded && !isCloneMode;
+  const canSelect = !onProjectAdded && !isCloneMode && !isGitHubView;
   const cloneRecovery = useGitOperationRecovery(open && isCloneMode ? 'clone' : null, git, sourceControl, { kind: 'clone' });
   const [showHidden, setShowHidden] = React.useState(false);
 
@@ -247,6 +255,7 @@ export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = (
   }, [addedProjectsByPath, realPaths]);
 
   React.useEffect(() => {
+    if (!open || sourceRuntime.current !== runtimeKey) { sourceRuntime.current = runtimeKey; setRequestedView(null); }
     if (!open) return;
     setQuery('~/');
     setBrowsedFolder('~/');
@@ -254,7 +263,6 @@ export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = (
     setHighlightedIndex(0);
     setIsAddingProject(false);
     setIsOpeningFinder(false);
-    setRequestedView('folder');
     setCloneRemoteUrl('');
     setIdentityChoice(null);
     setSelectedPaths([]);
@@ -313,8 +321,9 @@ export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = (
   );
 
   React.useEffect(() => {
-    if (!open || !browseDirectoryAbsolutePath) {
+    if (!open || !browseDirectoryAbsolutePath || isGitHubView) {
       setListing({ directory: '', entries: [] });
+      setIsLoading(false); setIsLoadingSlowly(false);
       setBrowseErrorReason(null);
       return;
     }
@@ -370,7 +379,7 @@ export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = (
       cancelled = true;
       clearTimeout(slowLoading);
     };
-  }, [browseDirectoryAbsolutePath, browseReloadKey, open]);
+  }, [browseDirectoryAbsolutePath, browseReloadKey, isGitHubView, open]);
 
   const filteredEntries = React.useMemo(() => {
     const lowerFilter = browseFilterQuery.toLowerCase();
@@ -676,10 +685,10 @@ export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = (
 
   const selectView = React.useCallback((next: ExplorerView, displayPath?: string) => {
     setRequestedView(next);
-    if (next === 'clone') setSelectedPaths([]);
+    if (next === 'clone' || next === 'github') setSelectedPaths([]);
     setHighlightedIndex(0);
     if (displayPath) browseToDisplayPath(displayPath);
-    if (next !== 'opencode' && !isMobile) requestAnimationFrame(() => focusPathInput(inputRef.current));
+    if (next !== 'opencode' && next !== 'github' && !isMobile) requestAnimationFrame(() => focusPathInput(inputRef.current));
   }, [browseToDisplayPath, isMobile]);
 
   const handleOpenInFinder = React.useCallback(async () => {
@@ -1062,7 +1071,7 @@ export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = (
     </Button>
   ) : null;
 
-  const places: Array<{ key: string; label: string; icon: IconName; pressed: boolean; onSelect: () => void; startsGroup?: boolean }> = [
+  const places: ProjectSourcePlace[] = [
     ...['~/', ...projectBrowsePlaces(projects, explorerRootDirectory)].map((place) => ({
       key: place,
       label: place === '~/' ? t('directoryExplorerDialog.browse.home') : lastPathSegment(place),
@@ -1074,9 +1083,24 @@ export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = (
   if (!runtime.isVSCode) {
     places.push({ key: 'clone', label: t('directoryExplorerDialog.actions.cloneRepository'), icon: 'git-branch', pressed: isCloneMode, onSelect: () => selectView('clone'), startsGroup: true });
   }
+  if (canUseGitHub && (github.status !== 'unsupported' || isGitHubView)) places.push({ key: 'github', label: t('githubProjectImport.title'), icon: 'github', pressed: isGitHubView, onSelect: () => selectView('github') });
   if (openCodeProjects.length > 0) {
     places.push({ key: 'opencode', label: t('directoryExplorerDialog.opencode.title'), icon: 'history', pressed: isOpenCodeView, onSelect: () => selectView('opencode') });
   }
+
+  const githubPicker = isGitHubView && open ? <GitHubProjectPicker status={github.status} runtimeKey={runtimeKey} isMobile={isMobile}
+    onRefresh={github.refresh} onOpenSettings={() => { handleClose(); openSourceControlSettings(); }}
+    onImported={async (path, name, isCurrent, setupRequired) => {
+      if (!isCurrent()) return false;
+      const project = await addProject(path, { label: name });
+      if (!project || !isCurrent()) return false;
+      openProjectDraft(project.id, project.path);
+      if (setupRequired) {
+        if (mobileActions) mobileActions.openChanges(); else openContextSurface(project.path, 'git');
+        toast.warning(t('directoryExplorerDialog.clone.setupRequired'));
+      }
+      return true;
+    }} /> : null;
 
   if (isMobile) {
     return (
@@ -1086,23 +1110,16 @@ export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = (
         title={t('directoryExplorerDialog.actions.addProject')}
         className="h-[88dvh] max-h-[720px]"
         contentMaxHeightClassName="flex-1"
-        footer={(
+        footer={isGitHubView ? undefined : (
           <div className="flex flex-col gap-2">
             {existingRepositoryIdentity}
             <div className="flex gap-2">{finderButton}{submitButton}</div>
           </div>
         )}
       >
-        <div className="flex h-full min-h-0 flex-col">
-          <div className="-mx-1 flex shrink-0 gap-1.5 overflow-x-auto px-1 pb-2">
-            {places.map((place) => (
-              <Button key={place.key} variant="chip" size="lg" aria-pressed={place.pressed} onClick={place.onSelect} className="shrink-0">
-                {place.label}
-              </Button>
-            ))}
-          </div>
-          {fieldsSection}
-          {resultsSection}
+        <div className="flex h-full min-h-0 flex-col" onPointerDownCapture={lockView} onKeyDownCapture={lockView}>
+          <ProjectSourceNavigation places={places} isMobile />
+          {githubPicker ?? <>{fieldsSection}{resultsSection}</>}
         </div>
       </MobileOverlayPanel>
     );
@@ -1112,38 +1129,18 @@ export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = (
     <Dialog open={open} onOpenChange={(value) => value ? onOpenChange(true) : handleClose()}>
       <DialogContent
         className="h-[min(36rem,80vh)] max-w-[45rem] flex-row gap-0 overflow-hidden p-0"
-        initialFocus={false}
+        initialFocus={false} onPointerDownCapture={lockView} onKeyDownCapture={lockView}
       >
-        <aside className="oc-tile flex w-44 shrink-0 flex-col max-sm:w-32 gap-0.5 overflow-y-auto p-2">
-          <DialogTitle className="px-2 pb-2.5 pt-1.5">{t('directoryExplorerDialog.actions.addProject')}</DialogTitle>
-          <DialogDescription className="sr-only">{t('directoryExplorerDialog.description')}</DialogDescription>
-          {places.map((place) => (
-            <button
-              key={place.key}
-              type="button"
-              aria-pressed={place.pressed}
-              onClick={place.onSelect}
-              className={cn(
-                'flex h-7.5 shrink-0 items-center gap-2 rounded-lg px-2 text-start typography-ui-label transition-colors',
-                place.startsGroup && 'mt-3',
-                place.pressed ? 'bg-interactive-selection text-interactive-selection-foreground' : 'text-muted-foreground hover:text-foreground',
-              )}
-            >
-              <Icon name={place.icon} className="size-4 shrink-0" />
-              <span className="min-w-0 truncate" dir="auto">{place.label}</span>
-            </button>
-          ))}
-        </aside>
+        <ProjectSourceNavigation places={places} isMobile={false} />
         <div className="flex min-w-0 flex-1 flex-col">
-          {fieldsSection}
-          {resultsSection}
+          {githubPicker ?? <>{fieldsSection}{resultsSection}
           <div className="flex shrink-0 items-center gap-2 py-2.5 pe-3 ps-4">
             <div className="min-w-0 flex-1">
               {existingRepositoryIdentity ?? (isOpenCodeView ? null : footerHints)}
             </div>
             {finderButton}
             {submitButton}
-          </div>
+          </div></>}
         </div>
       </DialogContent>
     </Dialog>

@@ -92,6 +92,8 @@ import { integrationsCatalogI18n } from './integrations-catalog.i18n';
 import { diffFindI18n } from './diff-find.i18n';
 import { diffReviewedI18n } from './diff-reviewed.i18n';
 import { gitRepositoriesI18n } from './git-repositories.i18n';
+import { githubAppSettingsI18n } from './github-app-settings.i18n';
+import { githubProjectImportI18n } from './github-project-import.i18n';
 import { contextWindowI18n } from './context-window.i18n';
 import { usageHistoryI18n } from './usage-history.i18n';
 import { markdownOutlineI18n } from './markdown-outline.i18n';
@@ -335,6 +337,8 @@ export const dict = {
   ...diffFindI18n['de'],
   ...diffReviewedI18n['de'],
   ...gitRepositoriesI18n['de'],
+  ...githubAppSettingsI18n['de'],
+  ...githubProjectImportI18n['de'],
   ...contextWindowI18n['de'],
   ...usageHistoryI18n['de'],
   ...markdownOutlineI18n['de'],

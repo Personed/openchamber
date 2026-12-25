@@ -11,6 +11,7 @@ import { registerSessionTodosRoutes } from '../session-todos/routes.js';
 import { registerUsageHistoryRoutes } from '../usage-history/routes.js';
 import { setWarmingDuration, setWarmingEnabled } from '../opencode/websearch-config.js';
 import { registerSourceControlRoutes } from '../source-control/routes.js';
+import { registerGithubAppRuntime } from '../github/app-runtime.js';
 import { registerLinearRoutes } from '../linear/routes.js';
 import { registerTrackerRoutes } from '../trackers/routes.js';
 import { createExtensionTrackers } from '../trackers/extension-trackers.js';
@@ -137,7 +138,6 @@ import type { createWorktreeBootstrapStore } from '../git/worktree-bootstrap-sto
 import type { HydrationRequirement, ProviderAccount, TransportAuthority } from '../git/network-plan-contracts.js';
 import { isString } from '../shared/object-guards.js';
 import type { createMergeFollowRuntime } from '../github/merge-follow.js';
-
 type PluginRouteOptions = Parameters<typeof registerPluginRoutes>[1];
 type FeatureRuntimeDependencies = Required<Pick<PluginRouteOptions, 'pluginSwitchStore' | 'isPluginSwitchAvailable' | 'refreshPluginSwitches'>> & {
   clientReloadDelayMs: number;
@@ -173,7 +173,7 @@ type RouteDependencies =
   & Required<Pick<ScheduledTaskOptions, 'scheduledTaskService'>>
   & Pick<Parameters<typeof registerSkillRoutes>[1], 'sanitizeSkillCatalogs' | 'isUnsafeSkillRelativePath' | 'getOpenCodePort' | 'getManagedOpenCodeProcessEnv'>
   & {
-    themeRuntime: ThemeRoutesRuntime; magicPromptRuntime?: Parameters<typeof registerMagicPromptRoutes>[1]['runtime'];
+    themeRuntime: ThemeRoutesRuntime; magicPromptRuntime?: Parameters<typeof registerMagicPromptRoutes>[1]['runtime']; githubAppUiAuth: Parameters<typeof registerGithubAppRuntime>[1]['uiAuthController'];
     settingsRuntime: Pick<SettingsRuntime, 'readSettingsFromDisk' | 'readSettingsFromDiskMigrated' | 'persistSettings' | 'persistResolvedSettings' | 'watchSettingsFiles' | 'reconcileExternalSettings' | 'subscribeSettingsChanges' | 'takeSetAsideSettingsFiles'>;
     fs: typeof import('node:fs');
     formatSettingsResponse: ReturnType<typeof createSettingsHelpers>['formatSettingsResponse'];
@@ -534,7 +534,6 @@ export const createFeatureRoutesRuntime = (dependencies: FeatureRuntimeDependenc
     });
 
     const { getProfiles, getProfile, getGlobalIdentity, resolveRepositoryGitPaths, spawnOutsideProjects } = await import('../git/index.js');
-
     registerQuotaRoutes(app, { getQuotaProviders });
     registerSmallModelRoutes(app, { getSmallModelService });
     registerSessionGoalRoutes(app, openChamberSessionService);
@@ -621,6 +620,7 @@ export const createFeatureRoutesRuntime = (dependencies: FeatureRuntimeDependenc
       onItemRefresh: (provider, item) => trackedItemsService?.refreshItem(provider, item),
     });
     app.use((req, res, next) => { providerReadCache.middleware(req, res, next); });
+    registerGithubAppRuntime(app, { dataDir: openchamberDataDir, homeDirectory: os.homedir(), gitBinary, uiAuthController: routeDependencies.githubAppUiAuth, isRuntimeAvailable: openCodeSharesFilesystem, getNetworkOperations: () => networkOperations });
     walkthroughBindingService = registerSourceControlRoutes(app, {
       onMutationSucceeded: (mutation: Parameters<NonNullable<RouteDependencies['mergeFollowRuntime']>['onMutationSucceeded']>[0]) => mergeFollowRuntime?.onMutationSucceeded(mutation),
       onMutationStarting: (mutation: Parameters<NonNullable<RouteDependencies['mergeFollowRuntime']>['onMutationStarting']>[0]) => mergeFollowRuntime?.onMutationStarting(mutation) ?? null,

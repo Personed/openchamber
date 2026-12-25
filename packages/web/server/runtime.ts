@@ -2697,7 +2697,7 @@ async function main(options: WebUiServerOptions = {}) {
   });
   registerMcpUpdateTrustGate(app, { resolveOptionalProjectDirectory, openCodeTrust });
   await featureRoutesRuntime.registerRoutes(app, {
-    settingsRuntime, magicPromptRuntime,
+    settingsRuntime, magicPromptRuntime, githubAppUiAuth: bootstrapResult.uiAuthController,
     environmentStore, environmentRuntime,
     listConfiguredProjects,
     messageSearchRuntime,

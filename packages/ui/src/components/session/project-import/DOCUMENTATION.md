@@ -1,4 +1,4 @@
-# OpenCode projects in Add project
+# Projects from OpenCode and GitHub in Add project
 
 ## Ownership
 
@@ -38,3 +38,20 @@ Adding everything in one click put that whole list in the sidebar, and a banner
 inside the folder list pushed the folders down until dismissed for good. A
 selectable list costs nothing while unused, so it needs no dismissal, no
 completion flag and no special saving path.
+
+## GitHub App import
+
+The GitHub place is the default for a connected App with an authorized owner
+browser session until the person interacts with Add project. A paired or non-owner
+runtime shows the direct-browser requirement without requesting the repository catalog. It is absent from VS Code workspace selection and Move session. The
+server is the source of truth for installation and repository metadata. The open
+dialog requests one page at a time; search covers loaded repositories and one
+account at a time, and refresh discards prior access. A failed page is not an
+empty catalog. Closing the picker or changing runtime invalidates late responses.
+
+Selecting a repository does not clone it. Explicit Clone & add sends only its
+installation and repository IDs; the server validates access and returns the
+checkout path. The usual project registration and session draft flow then runs.
+A checkout left after an interrupted registration can be added on retry, without
+a new clone. GitHub App read access does not configure a push identity or grant
+OpenCode trust.

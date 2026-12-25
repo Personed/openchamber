@@ -877,6 +877,15 @@ Invariants:
   only for a descriptor whose `instances.legacyFlow.kind` is
   `github-com-device`; the instance list under it, titled "Other instances",
   leaves that instance out.
+- The same GitHub card offers a private GitHub App for repository discovery and
+  import. Creation and authorization are deliberate browser steps. The owner
+  starts a flow, submits the server-prepared form or link on GitHub, then
+  completes returned authorization only in the original signed-in browser.
+  Pending flows are polled while the card is open; changing runtime discards
+  their forms and any late response. Native clients may read generic status but
+  direct the owner to the browser for setup. Disconnect removes saved local App
+  credentials and leaves existing project folders and the GitHub installation
+  untouched. A protected persistent credential store is required.
 - A descriptor that names a settings field kind this version cannot draw shows
   an "update OpenChamber" line instead of the instance setup.
 - Settings search anchors: the card is `integrations.source-control.<id>`, its

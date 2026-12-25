@@ -3,6 +3,7 @@ import React, { act } from 'react';
 import type { Root } from 'react-dom/client';
 import { Window } from 'happy-dom';
 import { registerRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
+import type { GitHubAppSettingsStatus } from '@/lib/github-app-settings';
 import { SourceControlInstanceAliasError, SourceControlInstanceOtherProviderError } from '@/lib/api/types';
 import type {
   RuntimeAPIs,
@@ -515,6 +516,141 @@ describe('SourceControlProviderCard', () => {
     await mount(githubLikeDescriptor());
     expect(buttonLabels()).not.toContain('Connect GitHub');
     expect(container.textContent).not.toContain('Other instances');
+  });
+
+  test('offers private GitHub App registration as an explicit form submission, without replacing the existing account login', async () => {
+    withCliLogin = false;
+    const savedFetch = globalThis.fetch;
+    const requests: Array<[string, string]> = [];
+    const manifest = JSON.stringify({ name: 'OpenChamber fixture', public: false, default_permissions: { contents: 'read' } });
+    globalThis.fetch = async (input, init) => {
+      const route = new URL(String(input), 'https://runtime-a.example').pathname;
+      if (route === '/api/fs/home') return Response.json({ home: '/home/fixture' });
+      requests.push([route, init?.method ?? 'GET']);
+      if (route.endsWith('/app/status')) return Response.json({ state: 'unconfigured', storage: 'protected', setupAvailable: true });
+      if (route.endsWith('/app/manifest/start')) return Response.json({
+        action: 'https://github.com/settings/apps/new?state=fixture-state', manifest,
+      });
+      throw new Error('Unexpected fixture route');
+    };
+    try {
+      const descriptor = githubLikeDescriptor();
+      await mount({ ...descriptor, instances: { ...descriptor.instances, legacyFlow: { instance: 'github.com', kind: 'github-com-device' } } });
+      expect(buttonLabels()).toContain('Connect GitHub');
+      expect(buttonLabels()).toContain('Create GitHub App');
+      expect(requests.filter(([, method]) => method === 'POST')).toEqual([]);
+      await click('Create GitHub App');
+      const form = container.querySelector<HTMLFormElement>('form[action^="https://github.com/settings/apps/new"]');
+      expect(form?.method.toLowerCase()).toBe('post');
+      expect(form?.target).toBe('_blank');
+      expect(form?.querySelector<HTMLInputElement>('input[name="manifest"]')?.value).toBe(manifest);
+      expect(requests.filter(([, method]) => method === 'POST')).toEqual([
+        ['/api/source-control/github/app/manifest/start', 'POST'],
+      ]);
+    } finally {
+      globalThis.fetch = savedFetch;
+    }
+  });
+
+  test('completes only returned setup flows, leaves installation consent on GitHub and confirms disconnect', async () => {
+    withCliLogin = false;
+    const savedFetch = globalThis.fetch;
+    const app = { id: 1, slug: 'fixture-app', owner: { id: 2, login: 'fixture-owner', type: 'User' }, installationUrl: 'https://github.com/apps/fixture-app/installations/new' };
+    const registered: GitHubAppSettingsStatus = { state: 'registered', storage: 'protected', setupAvailable: true, app };
+    const connected: GitHubAppSettingsStatus = { ...registered, state: 'connected', user: { id: 2, login: 'fixture-owner' } };
+    const unconfigured: GitHubAppSettingsStatus = { state: 'unconfigured', storage: 'protected', setupAvailable: true };
+    let status: GitHubAppSettingsStatus = { ...unconfigured, pending: { kind: 'manifest', phase: 'returned' } };
+    const posts: string[] = [];
+    globalThis.fetch = async (input, init) => {
+      const route = new URL(String(input), 'https://runtime-a.example').pathname;
+      if (route === '/api/fs/home') return Response.json({ home: '/home/fixture' });
+      if (init?.method === 'POST') posts.push(route);
+      if (route.endsWith('/app/status')) return Response.json(status);
+      if (route.endsWith('/app/complete')) {
+        status = posts.filter((post) => post.endsWith('/complete')).length === 1 ? registered : connected;
+        return Response.json(status);
+      }
+      if (route.endsWith('/app/oauth/start')) {
+        status = { ...registered, pending: { kind: 'oauth', phase: 'waiting' } };
+        return Response.json({ url: 'https://github.com/login/oauth/authorize?state=fixture-state' });
+      }
+      if (route.endsWith('/app/disconnect')) {
+        status = unconfigured;
+        return Response.json(status);
+      }
+      throw new Error('Unexpected fixture route');
+    };
+    try {
+      const descriptor = githubLikeDescriptor();
+      await mount({ ...descriptor, instances: { ...descriptor.instances, legacyFlow: { instance: 'github.com', kind: 'github-com-device' } } });
+      expect(posts).toEqual(['/api/source-control/github/app/complete']);
+      expect(container.querySelector('a[href="https://github.com/apps/fixture-app/installations/new"]')).not.toBeNull();
+      await click('Authorize account');
+      expect(container.querySelector('a[href="https://github.com/login/oauth/authorize?state=fixture-state"]')).not.toBeNull();
+      expect(posts.filter((post) => post.endsWith('/complete'))).toHaveLength(1);
+      status = { ...registered, pending: { kind: 'oauth', phase: 'returned' } };
+      await click('Check connection');
+      expect(container.textContent).toContain('Connected as fixture-owner');
+      expect(posts.filter((post) => post.endsWith('/complete'))).toHaveLength(2);
+      await click('Disconnect App');
+      expect(posts.some((post) => post.endsWith('/disconnect'))).toBe(false);
+      const confirmation = [...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((button) => button.textContent === 'Disconnect App');
+      if (!confirmation) throw new Error('Missing disconnect confirmation');
+      await act(async () => { confirmation.click(); });
+      expect(posts.at(-1)).toBe('/api/source-control/github/app/disconnect');
+      expect(buttonLabels()).toContain('Create GitHub App');
+      expect(container.textContent).not.toContain('fixture-owner');
+    } finally {
+      globalThis.fetch = savedFetch;
+    }
+  });
+
+  test('does not offer registration if durable protected storage or browser ownership is missing', async () => {
+    withCliLogin = false;
+    const savedFetch = globalThis.fetch;
+    let status = { state: 'storage-unavailable', storage: 'memory', setupAvailable: false };
+    let postCount = 0;
+    globalThis.fetch = async (input, init) => {
+      const route = new URL(String(input), 'https://runtime-a.example').pathname;
+      if (route === '/api/fs/home') return Response.json({ home: '/home/fixture' });
+      if (init?.method === 'POST') postCount += 1;
+      if (route.endsWith('/app/status')) return Response.json(status);
+      throw new Error('Unexpected fixture route');
+    };
+    try {
+      const descriptor = githubLikeDescriptor();
+      await mount({ ...descriptor, instances: { ...descriptor.instances, legacyFlow: { instance: 'github.com', kind: 'github-com-device' } } });
+      expect(buttonLabels()).not.toContain('Create GitHub App');
+      expect(container.textContent).toContain('persistent, protected credential store');
+      status = { state: 'unconfigured', storage: 'protected', setupAvailable: false };
+      await click('Check connection');
+      expect(buttonLabels()).not.toContain('Create GitHub App');
+      expect(container.textContent).toContain('Open this server directly in a browser');
+      expect(postCount).toBe(0);
+    } finally {
+      globalThis.fetch = savedFetch;
+    }
+  });
+
+  test('refuses a manifest form directed away from GitHub', async () => {
+    withCliLogin = false;
+    const savedFetch = globalThis.fetch;
+    globalThis.fetch = async (input) => {
+      const route = new URL(String(input), 'https://runtime-a.example').pathname;
+      if (route === '/api/fs/home') return Response.json({ home: '/home/fixture' });
+      if (route.endsWith('/app/status')) return Response.json({ state: 'unconfigured', storage: 'protected', setupAvailable: true });
+      if (route.endsWith('/app/manifest/start')) return Response.json({ action: 'https://other.example/settings/apps/new?state=fixture-state', manifest: '{}' });
+      throw new Error('Unexpected fixture route');
+    };
+    try {
+      const descriptor = githubLikeDescriptor();
+      await mount({ ...descriptor, instances: { ...descriptor.instances, legacyFlow: { instance: 'github.com', kind: 'github-com-device' } } });
+      await click('Create GitHub App');
+      expect(container.querySelector('form[action^="https://other.example"]')).toBeNull();
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain('Could not complete the GitHub App request');
+    } finally {
+      globalThis.fetch = savedFetch;
+    }
   });
 
   test('offers no Add instance for a provider whose settings take no instance address', async () => {

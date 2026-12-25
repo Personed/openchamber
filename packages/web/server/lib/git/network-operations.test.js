@@ -297,6 +297,56 @@ const createLfsPublicationFixture = async ({ transport = 'https', timeoutMs, ord
 };
 
 describe('Git network operations', () => {
+  it('clones a GitHub App repository with a one-operation credential and leaves write setup unbound', async () => {
+    const fixture = await createLocalRepository();
+    const remoteUrl = 'https://github.com/octocat/private.git';
+    await fixture.git('remote', 'add', 'origin', remoteUrl);
+    const destinationPath = path.join(fixture.parent, 'checkout');
+    const temporary = path.join(fixture.parent, '.checkout.openchamber-git_operation_one.tmp');
+    const bindClonedRepository = vi.fn();
+    const authorize = vi.fn(async () => 'app-token-fixture');
+    const operation = setup({ bindClonedRepository, env: { GIT_CONFIG_GLOBAL: '/untrusted/filter-config', GIT_TEMPLATE_DIR: '/untrusted/templates' }, spawnResults: [{ code: 0, onSpawn: () => fs.cp(fixture.directory, temporary, { recursive: true }) }] });
+    const result = await operation.service.cloneGithubAppRepository({ remoteUrl, destinationPath, installationId: 12, repositoryId: 77, authorize });
+    expect(result).toMatchObject({ state: 'succeeded', completedSteps: expect.arrayContaining(['authenticated', 'checked-out', 'cleaned-up']) });
+    expect(authorize).toHaveBeenCalledOnce();
+    expect(operation.credentialResolver.resolve).not.toHaveBeenCalled();
+    expect(bindClonedRepository).not.toHaveBeenCalled();
+    expect(operation.credentialBroker.issue).toHaveBeenCalledOnce();
+    expect(operation.credentialBroker.issue).toHaveBeenCalledWith(expect.objectContaining({ credential: {
+      mode: 'managed', transport: 'https', username: 'x-access-token', password: 'app-token-fixture',
+      allowedEndpoint: { protocol: 'https', host: 'github.com', port: 443, path: 'octocat/private.git' },
+    }, endpointAliases: [] }));
+    expect(JSON.stringify(operation.calls)).not.toContain('app-token-fixture');
+    expect(operation.calls.find((call) => call.args.includes('clone')).args).toContain('--template=');
+    expect(operation.calls.find((call) => call.args.includes('checkout')).options.env).toMatchObject({ GIT_CONFIG_GLOBAL: '/dev/null', GIT_ALLOW_PROTOCOL: '' });
+    expect(JSON.stringify(result)).not.toContain('app-token-fixture');
+    await expect(fs.readFile(path.join(destinationPath, 'README.md'), 'utf8')).resolves.toBe('ordinary content\n');
+    await expect(fs.readFile(path.join(destinationPath, '.git/config'), 'utf8')).resolves.toContain(remoteUrl);
+  });
+
+  it('does not obtain or transfer an App credential for an unapproved Git endpoint', async () => {
+    const fixture = await createLocalRepository();
+    const authorize = vi.fn(async () => 'app-token-fixture');
+    const operation = setup();
+    await expect(operation.service.cloneGithubAppRepository({ remoteUrl: 'https://other.invalid/octocat/private.git', destinationPath: path.join(fixture.parent, 'checkout'), installationId: 12, repositoryId: 77, authorize })).rejects.toThrow();
+    expect(authorize).not.toHaveBeenCalled();
+    expect(operation.credentialBroker.issue).not.toHaveBeenCalled();
+    expect(operation.calls.some((call) => call.args.includes('clone'))).toBe(false);
+  });
+
+  it('leaves no repository when fresh App authorization is refused', async () => {
+    const fixture = await createLocalRepository();
+    const destinationPath = path.join(fixture.parent, 'checkout');
+    const operation = setup();
+    const authorize = vi.fn(async () => { throw new Error('private upstream detail'); });
+    const result = await operation.service.cloneGithubAppRepository({ remoteUrl: 'https://github.com/octocat/private.git', destinationPath, installationId: 12, repositoryId: 77, authorize });
+    expect(result).toMatchObject({ state: 'failed' });
+    expect(JSON.stringify(result)).not.toContain('private upstream detail');
+    expect(operation.credentialBroker.issue).not.toHaveBeenCalled();
+    expect(operation.calls.some((call) => call.args.includes('clone'))).toBe(false);
+    await expect(fs.stat(destinationPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it.each([
     ['https', 'fetch', 'url.ext::unused.insteadof'],
     ['https', 'push', 'url.https://other.invalid/.pushinsteadof'],
