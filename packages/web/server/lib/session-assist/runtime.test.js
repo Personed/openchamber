@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createSessionAssistRuntime } from './runtime.js';
+import { createSessionAssistRuntime, sessionAssistPatch } from './runtime.js';
+import { mergeMetadataPatch } from '../openchamber-sessions/session-metadata-store.js';
 import { createSessionLineage } from '../session-lineage.js';
 
 /**
@@ -59,6 +60,29 @@ afterEach(() => {
 });
 
 describe('session assist runtime', () => {
+  it('retires replies but keeps the last recap until a new recap arrives', () => {
+    const first = { recap: 'First', generatedAt: 123 };
+    let metadata = { openchamber: { assist: { ...first, replies: ['Yes'] } } };
+    const save = (assist) => { metadata = mergeMetadataPatch(metadata, sessionAssistPatch(assist)(metadata)); };
+    save(null);
+    expect(metadata.openchamber).toEqual({ lastRecap: first });
+    save({ recap: '', replies: ['Next'] });
+    expect(metadata.openchamber.lastRecap).toEqual(first);
+    save(null);
+    expect(metadata.openchamber).toEqual({ lastRecap: first });
+    save({ recap: 'Second', replies: [] });
+    expect(metadata.openchamber).toEqual({ assist: { recap: 'Second', replies: [] } });
+    save({ recap: '', replies: ['Third'] });
+    expect(metadata.openchamber.lastRecap.recap).toBe('Second');
+    const { runtime } = makeRuntime({
+      persistSessionAssist: (_id, _dir, assist, reason) => {
+        metadata = mergeMetadataPatch(metadata, sessionAssistPatch(assist, reason)(metadata));
+      },
+    });
+    runtime.onRevertCommitted('ses_1', '/repo');
+    expect(metadata.openchamber).toEqual({});
+  });
+
   it('does no work and reaches no service while no assist store is injected', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const { runtime, buildOpenCodeUrl, getSmallModelService } = makeRuntime();
@@ -133,7 +157,7 @@ describe('session assist runtime', () => {
     const records = [
       { id: 'msg_switch', type: 'model-switched', model: { providerID: 'p', id: 'm' } },
       { id: 'msg_idle', type: 'idle', outcome: 'succeeded' },
-      { id: 'msg_a', type: 'assistant', content: [{ type: 'text', text: 'All done.' }], finish: 'stop', time: { completed: 2 }, model: { providerID: 'p', id: 'm' } },
+      { id: 'msg_a', type: 'assistant', content: [{ type: 'text', text: 'All done. Shall I verify it?' }], finish: 'stop', time: { completed: 2 }, model: { providerID: 'p', id: 'm' } },
       { id: 'msg_u', type: 'user', text: 'Do the thing' },
     ];
     const fetchMock = vi.fn(async (input) => {
@@ -155,7 +179,7 @@ describe('session assist runtime', () => {
       isSessionArchived: async () => false,
       getSmallModelService: async () => ({
         describeSmallModel: async () => ({ inputCharBudget: 20_000, inputTokenCap: null }),
-        generateSmallModelText: async () => ({ text: '{"recap":"Did the thing.","suggestion":"Verify it."}' }),
+        generateSmallModelText: async () => ({ text: '{"recap":"Did the thing.","quote":"Shall I verify it?","replies":["Verify it.","Leave it."]}' }),
       }),
     });
 
@@ -164,7 +188,9 @@ describe('session assist runtime', () => {
     await finished();
 
     expect(persistSessionAssist).toHaveBeenCalledTimes(1);
-    expect(persistSessionAssist.mock.calls[0][2]).toMatchObject({ recap: 'Did the thing.', suggestion: 'Verify it.', forMessageID: 'msg_a' });
+    expect(persistSessionAssist.mock.calls[0][2]).toMatchObject({
+      recap: 'Did the thing.', suggestion: 'Verify it.', replies: ['Verify it.', 'Leave it.'], quote: 'Shall I verify it?', asked: true, forMessageID: 'msg_a',
+    });
     // The pre-write re-check must see past the idle marker as well.
     expect(listLimits.at(-1)).toBeGreaterThan(2);
 
@@ -228,39 +254,6 @@ describe('session assist runtime', () => {
       ]);
     });
 
-    it('counts the turn-end check toward the three seconds and generates both fields once', async () => {
-      serveSession();
-      const gate = Promise.withResolvers();
-      const { runtime, persistSessionAssist, finished } = run({ quietMs: undefined, evaluateTurn: () => gate.promise });
-
-      runtime.processPayload(idle(), '/chat');
-      await vi.advanceTimersByTimeAsync(2_000);
-      gate.resolve({ recap: true, suggestion: true });
-      await vi.advanceTimersByTimeAsync(999);
-      expect(fetch).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(fetch).toHaveBeenCalled();
-      await finished();
-      expect(persistSessionAssist.mock.calls[0][2]).toMatchObject({ recap: 'Did the thing.', suggestion: 'Verify it.' });
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(persistSessionAssist).toHaveBeenCalledTimes(1);
-    });
-
-    it.each([
-      { getTargets: () => ({ recap: true, suggestion: false }) },
-      { evaluateTurn: async () => ({ recap: true, suggestion: false }) },
-    ])('keeps the minute wait when only a recap is needed', async (options) => {
-      serveSession();
-      const { runtime, persistSessionAssist, finished } = run({ quietMs: undefined, ...options });
-
-      runtime.processPayload(idle(), '/chat');
-      await vi.advanceTimersByTimeAsync(59_999);
-      expect(fetch).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1);
-      await finished();
-      expect(persistSessionAssist.mock.calls[0][2]).toMatchObject({ recap: 'Did the thing.', suggestion: '' });
-    });
-
     it('announces nothing when the recap and the suggestion are both off', async () => {
       const { runtime, changes } = run({ getTargets: () => ({ recap: false, suggestion: false }) });
 
@@ -296,16 +289,12 @@ describe('session assist runtime', () => {
       expect(changes.map((change) => change.pending)).toEqual([true, false]);
     });
 
-    it('cancels the suggestion without a read when a new turn starts first', async () => {
-      serveSession();
-      const { runtime, changes } = run({ quietMs: undefined });
+    it('ends the wait when a new turn starts first', async () => {
+      const { runtime, changes } = run({ quietMs: 60_000 });
 
       runtime.processPayload(idle(), '/chat');
-      await vi.advanceTimersByTimeAsync(2_999);
       runtime.processPayload({ type: 'session.status', properties: { sessionID: 'ses_1', status: { type: 'busy' } } }, '/chat');
-      await vi.advanceTimersByTimeAsync(60_000);
 
-      expect(fetch).not.toHaveBeenCalled();
       expect(changes).toEqual([
         { sessionId: 'ses_1', directory: '/chat', pending: true },
         { sessionId: 'ses_1', directory: '/chat', pending: false },
@@ -486,6 +475,34 @@ describe('session assist runtime', () => {
     await vi.advanceTimersByTimeAsync(QUIET_MS);
 
     expect(buildOpenCodeUrl).not.toHaveBeenCalled();
+  });
+
+  it('starts on the replies at once and leaves a recap alone to the quiet window', async () => {
+    const starts = [];
+    const start = (targets) => {
+      const { runtime } = makeRuntime({
+        persistSessionAssist: vi.fn(async () => undefined), quietMs: 60_000, evaluateTurn: async () => targets,
+        buildOpenCodeUrl: () => { starts.push(targets); throw new Error('stop here'); },
+      });
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      runtime.processPayload(idle());
+      return runtime;
+    };
+    const withReplies = { recap: true, suggestion: true };
+    const recapOnly = { recap: true, suggestion: false };
+    const runtime = start(withReplies);
+    start(recapOnly);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(starts).toEqual([withReplies]);
+
+    // OpenCode can close one turn twice: the buttons under the pointer stay as they are.
+    runtime.processPayload(idle());
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(starts).toEqual([withReplies]);
+
+    await vi.advanceTimersByTimeAsync(56_000);
+    expect(starts).toEqual([withReplies, recapOnly]);
   });
 
   it('arms generation again as soon as a store is injected', async () => {

@@ -1,5 +1,5 @@
 import type { ScheduledTask } from '../projects/contracts.js';
-import { computeNextRunAt } from './next-run.js';
+import { computeNextRunAt, sameSchedule } from './next-run.js';
 
 const JITTER_MAX_MS = 2_000;
 const WALL_CLOCK_CHECK_MS = 60_000;
@@ -13,7 +13,7 @@ export const createTaskTimers = (
 ) => {
   const timers = new Map<string, {
     handle: ReturnType<typeof setTimeout>;
-    due?: number;
+    occurrence?: { task: ScheduledTask; due: number };
   }>();
 
   const clearTimerForKey = (key: string) => {
@@ -47,7 +47,7 @@ export const createTaskTimers = (
       clearTimerForKey(key);
       if (taskOf(projectID, taskID)?.enabled) fire(projectID, taskID, due, task);
     }, Math.min(delay, WALL_CLOCK_CHECK_MS));
-    timers.set(key, { handle, due });
+    timers.set(key, { handle, occurrence: { task, due } });
   };
 
   const rearmFromTaskOrCompute = (projectID: string, taskID: string, fallbackTask: ScheduledTask, fromMs: number) => {
@@ -60,14 +60,14 @@ export const createTaskTimers = (
   };
 
   const isArmed = (projectID: string, task: ScheduledTask) => {
-    const due = timers.get(buildTaskKey(projectID, task.id))?.due;
-    return due !== undefined && due === task.state.nextRunAt;
+    const occurrence = timers.get(buildTaskKey(projectID, task.id))?.occurrence;
+    return occurrence && occurrence.due === task.state.nextRunAt && sameSchedule(occurrence.task, task);
   };
 
   return {
     armWait, scheduleTask, rearmFromTaskOrCompute, isArmed, clearTimerForKey,
     has: (key: string) => timers.has(key),
-    clearOccurrence: (key: string) => { if (timers.get(key)?.due !== undefined) clearTimerForKey(key); },
+    clearOccurrence: (key: string) => { if (timers.get(key)?.occurrence) clearTimerForKey(key); },
     clearAll: () => { for (const key of timers.keys()) clearTimerForKey(key); },
   };
 };

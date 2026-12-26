@@ -9,6 +9,7 @@ import { afterEach, expect, it } from 'vitest';
 import { createAgentToolRuntime } from './runtime.js';
 import { registerOpenChamberControlRoutes } from '../openchamber-control/routes.js';
 import { createGithubAppAgentResources, GITHUB_APP_AGENT_RESOURCE_ACTIONS } from '../github/app-agent-resources.js';
+import { bareActionAliases } from '../openchamber-control/actions.js';
 
 const temporary = [];
 afterEach(async () => { await Promise.all(temporary.splice(0).map((directory) => fs.rm(directory, { recursive: true, force: true }))); });
@@ -55,7 +56,9 @@ it('uses the registered managed GitHub tool and binds a legitimate call to its c
   const plugin = await import(pathToFileURL(path.join(pluginDirectory, 'index.js')).href);
   await plugin.default.setup({ tool: { transform: async (edit) => edit({ add: (tool) => registered.set(tool.name, tool), remove() {}, namespace() {} }) }, session: { hook: async () => {} } });
   expect(registered.get('openchamber_github').options.codemode).toBe(false);
-  expect(new Set(registered.get('openchamber_github').input.properties.action.enum)).toEqual(new Set(['github.branch.prepare', 'github.commit', 'github.push', ...GITHUB_APP_AGENT_RESOURCE_ACTIONS]));
+  const githubActions = ['github.branch.prepare', 'github.commit', 'github.push', ...GITHUB_APP_AGENT_RESOURCE_ACTIONS];
+  expect(new Set(registered.get('openchamber_github').input.properties.action.enum))
+    .toEqual(new Set([...githubActions, ...Object.keys(bareActionAliases(githubActions))]));
   const response = await call(payload);
   expect(response.body).toMatchObject({ ok: true, action: input.action, data: { number: 12, draft: true } });
   expect(calls).toHaveLength(1);

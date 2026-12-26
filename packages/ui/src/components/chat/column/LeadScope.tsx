@@ -127,12 +127,12 @@ function LeadPages({ overview, sessionId, directory, onNavigate, count, question
             <Icon name="arrow-left" className="size-4 shrink-0" /><bdi className="truncate">{current.back}</bdi>
           </Button>
         </div> : null}
-        <ScrollableOverlay ref={scroll} key={`${scopeKey}:${current.key}`} outerClassName="min-h-0 flex-1" className="px-3 py-3 [overflow-wrap:anywhere]" disableHorizontal>
+        <ScrollableOverlay ref={scroll} key={squads?.entry ? `pool:${squads.entry.poolId}` : `${scopeKey}:${current.key}`} outerClassName="min-h-0 flex-1" className="px-3 py-3 [overflow-wrap:anywhere]" disableHorizontal>
           <LeadPageValues.Provider value={current.values}>
           <div className="space-y-4">
           {overall && intro ? <section data-lead-intro="" className="oc-tile space-y-2 rounded-[0.65rem] px-4 py-[0.9rem]">
             <h3 className="flex items-center gap-2 typography-meta">
-              <span className={summaryTab && presentation.summary ? 'sr-only' : 'font-semibold'}>{t(presentation.summary ? 'chat.questionCard.summaryTab' : presentation.at ? 'gitView.stashes.latestLabel' : 'lead.results')}</span>
+              <span className={summaryTab && presentation.summary ? 'sr-only' : 'font-medium'}>{t(presentation.summary ? 'chat.questionCard.summaryTab' : presentation.at ? 'gitView.stashes.latestLabel' : 'lead.results')}</span>
               {refreshing ? <Spinner className="size-3.5 text-muted-foreground" /> : null}
               {presentation.at ? <time className="ms-auto shrink-0 typography-micro tabular-nums text-muted-foreground" dateTime={new Date(presentation.at).toISOString()}>
                 {date(presentation.at)}

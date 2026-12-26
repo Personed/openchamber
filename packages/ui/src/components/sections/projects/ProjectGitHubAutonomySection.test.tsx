@@ -70,7 +70,8 @@ const button = (host: HTMLElement, label: string) => {
   return found;
 };
 const choice = (host: HTMLElement, label: string) => {
-  const found = [...host.querySelectorAll<HTMLElement>('[role="button"]')].find(element => element.textContent?.includes(label));
+  const found = [...host.querySelectorAll<HTMLElement>('[role="radio"], [role="switch"], [role="checkbox"]')]
+    .find(element => element.closest('div')?.textContent?.includes(label));
   if (!found) throw new Error(`Missing ${label}: ${host.textContent}`);
   return found;
 };

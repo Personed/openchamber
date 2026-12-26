@@ -1,5 +1,6 @@
 import { EventEmitter, once } from 'node:events';
 import http from 'node:http';
+import { createRequire } from 'node:module';
 import net from 'node:net';
 import crypto from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
@@ -161,8 +162,6 @@ function createRuntime(server, overrides = {}) {
     rejectWebSocketUpgrade() {},
     shutdownProcesses: async terminals => { for (const terminal of terminals) terminal.process.kill('SIGKILL'); },
     TERMINAL_INPUT_WS_HEARTBEAT_INTERVAL_MS: 30_000,
-    TERMINAL_INPUT_WS_REBIND_WINDOW_MS: 1_000,
-    TERMINAL_INPUT_WS_MAX_REBINDS_PER_WINDOW: 3,
     ...overrides,
   });
 }
@@ -227,7 +226,9 @@ describe('terminal runtime', () => {
   ])('selects %s Bun terminals through %s before caching the provider', async (version, expectedBackend) => {
     const spawn = () => {};
     const importPty = vi.fn(async () => ({ spawn }));
-    const provider = await loadTerminalPtyProvider(version, importPty);
+    const loadBinding = vi.fn();
+    const provider = await loadTerminalPtyProvider(version, importPty, () => false, loadBinding);
+    expect(loadBinding).not.toHaveBeenCalled();
     expect(provider).toEqual({ backend: expectedBackend, spawn });
     expect(importPty).toHaveBeenCalledExactlyOnceWith(expectedBackend);
   });
@@ -238,8 +239,31 @@ describe('terminal runtime', () => {
       if (name === 'bun-pty') throw new Error('Native backend unavailable');
       return { spawn };
     });
-    expect(await loadTerminalPtyProvider('1.4.0', importPty)).toEqual({ backend: 'node-pty', spawn });
+    expect(await loadTerminalPtyProvider('1.4.0', importPty, () => false)).toEqual({ backend: 'node-pty', spawn });
     expect(importPty.mock.calls).toEqual([['bun-pty'], ['node-pty']]);
+  });
+
+  it.each([
+    ['Release', ['Release']],
+    ['Debug', ['Release', 'Debug']],
+    [null, ['Release', 'Debug']],
+  ])('only imports node-pty on musl with a working local binding (%s)', async (working, attempts) => {
+    const root = path.dirname(createRequire(import.meta.url).resolve('node-pty/package.json'));
+    const binding = (mode) => path.join(root, 'build', mode, 'pty.node');
+    const load = vi.fn((file) => {
+      if (!working || file !== binding(working)) throw new Error('dlopen failed');
+    });
+    const spawn = vi.fn();
+    const importPty = vi.fn(async () => ({ spawn }));
+    const provider = loadTerminalPtyProvider(null, importPty, () => true, load);
+    if (working) {
+      await expect(provider).resolves.toEqual({ backend: 'node-pty', spawn });
+      expect(load).toHaveBeenCalledBefore(importPty);
+    } else {
+      await expect(provider).rejects.toThrow('Rebuild node-pty from source');
+      expect(importPty).not.toHaveBeenCalled();
+    }
+    expect(load.mock.calls).toEqual(attempts.map((mode) => [binding(mode)]));
   });
 
   it('releases Windows PTY pipes on exit and cancels a shell before its first output', async () => {
@@ -393,7 +417,6 @@ describe('terminal runtime', () => {
       uiAuthController: { enabled: false, socketCredentialOf: async () => ({ clientId: null }) },
       buildAugmentedPath: () => '',
       TERMINAL_INPUT_WS_HEARTBEAT_INTERVAL_MS: 1000,
-      TERMINAL_INPUT_WS_REBIND_WINDOW_MS: 1000,
     });
 
     try {
@@ -851,6 +874,30 @@ describe('terminal runtime', () => {
       await harness.routes.delete.get('/api/terminal/:sessionId')({ params: { sessionId: 'term-1' } }, closed);
       expect(closed.body).toEqual({ success: true });
       expect(broadcastUiEvent).toHaveBeenCalledTimes(3);
+    } finally { await harness.runtime.shutdown(); }
+  });
+
+  it('stays closed when an exited session is closed while it is being created again', async () => {
+    const gates = [Promise.resolve(), deferred()];
+    const harness = createHarness({ spawnDeferred: { get promise() { return gates.length > 1 ? gates.shift() : gates[0].promise; } } });
+    try {
+      const create = harness.routes.post.get('/api/terminal/create');
+      await create({ body: { sessionId: 'term-1', cwd: '/repo' } }, createResponse());
+      harness.processes[0].emitExit(0, 0);
+
+      const recreated = createResponse();
+      const closed = createResponse();
+      const creating = create({ body: { sessionId: 'term-1', cwd: '/repo' } }, recreated);
+      await Promise.resolve();
+      const closing = harness.routes.delete.get('/api/terminal/:sessionId')({ params: { sessionId: 'term-1' } }, closed);
+      gates[0].resolve();
+      await Promise.all([creating, closing]);
+
+      expect(closed.body).toEqual({ success: true });
+      expect(recreated.body).toEqual({ error: 'Terminal session was closed during creation' });
+      const again = createResponse();
+      await harness.routes.delete.get('/api/terminal/:sessionId')({ params: { sessionId: 'term-1' } }, again);
+      expect(again.statusCode).toBe(404);
     } finally { await harness.runtime.shutdown(); }
   });
 

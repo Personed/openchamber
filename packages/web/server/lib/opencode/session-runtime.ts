@@ -3,6 +3,7 @@ import { createMessageId } from '../dispatch-results/runtime.js';
 import { isNumber, isString } from '../shared/object-guards.js';
 import type { JsonValue } from '../shared/json-values.js';
 import { eventFields, extractSessionStatusUpdate, isEventObject, isFiniteNumber, readRequestId, type EventFields } from './session-events.js';
+import { formatSyntheticConflictWarning, sendSyntheticWithConflictRecovery } from './synthetic-conflict.js';
 const hasResumeErrorFields = (value: unknown): value is { status?: unknown; message?: unknown } => value != null;
 const resumeErrorFields = <Value>(value: Value) => hasResumeErrorFields(value) ? value : undefined;
 
@@ -16,7 +17,6 @@ export interface SessionState {
   status: string;
   lastUpdateAt: number;
   lastEventAt: number;
-  lastEventId: string;
   metadata: SessionStateMetadata;
 }
 export interface SessionStateSnapshot {
@@ -36,9 +36,7 @@ export type SessionRuntimeEvent =
   | { type: 'openchamber:session-status'; properties: StatusBroadcast }
   | { type: 'openchamber:session-activity'; properties: { sessionId: string; phase: ActivityPhase } }
   | { type: 'session.error'; properties: { sessionID: string; error: { name: string; message: string } } };
-export interface SessionRuntimeDependencies<Client> {
-  writeSseEvent: (client: Client, payload: SessionRuntimeEvent) => void;
-  getNotificationClients: () => Iterable<Client>;
+export interface SessionRuntimeDependencies {
   broadcastEvent?: (payload: SessionRuntimeEvent) => void;
   onWorkChanged?: () => void;
   readTurnStart?: ((sessionId: string) => Promise<number | null>) | null;
@@ -51,6 +49,7 @@ type ActivityPhase = 'busy' | 'idle' | 'cooldown';
 interface Resume {
   id: string;
   attempted: boolean;
+  rotated?: boolean;
 }
 interface ResumeCheck {
   recoveredUser?: string | undefined;
@@ -99,16 +98,14 @@ const contextTokensOf = <Value>(tokens: Value) => {
     + finiteCount(cache.read) + finiteCount(cache.write);
 };
 
-export const createSessionRuntime = <Client>({
-  writeSseEvent,
-  getNotificationClients,
+export const createSessionRuntime = ({
   broadcastEvent,
   onWorkChanged,
   readTurnStart = null,
   buildOpenCodeUrl,
   getOpenCodeAuthHeaders,
   fetchImpl = fetch, restartStorage,
-}: SessionRuntimeDependencies<Client>) => {
+}: SessionRuntimeDependencies) => {
   const sessionActivityPhases = new Map<string, { phase: ActivityPhase; updatedAt: number }>();
   const sessionActivityCooldowns = new Map<string, ReturnType<typeof setTimeout>>();
   const sessionStates = new Map<string, SessionState>();
@@ -343,18 +340,7 @@ export const createSessionRuntime = <Client>({
   };
 
   const broadcastSessionStatus = (properties: StatusBroadcast) => {
-    const payload: SessionRuntimeEvent = { type: 'openchamber:session-status', properties };
-    if (broadcastEvent) {
-      broadcastEvent(payload);
-      return;
-    }
-    for (const res of getNotificationClients()) {
-      try {
-        writeSseEvent(res, payload);
-      } catch {
-        continue;
-      }
-    }
+    broadcastEvent?.({ type: 'openchamber:session-status', properties });
   };
 
   const readBackTurnStart = (sessionId: string) => {
@@ -380,7 +366,7 @@ export const createSessionRuntime = <Client>({
       });
   };
 
-  const updateSessionState = (sessionId: string, status: string, eventId: string, metadata: SessionStateMetadata = {}) => {
+  const updateSessionState = (sessionId: string, status: string, metadata: SessionStateMetadata = {}) => {
     if (!sessionId) return;
 
     const now = Date.now();
@@ -395,7 +381,6 @@ export const createSessionRuntime = <Client>({
       status,
       lastUpdateAt: now,
       lastEventAt: now,
-      lastEventId: eventId || `server-${now}`,
       metadata: { ...existing?.metadata, ...metadata },
     });
 
@@ -539,15 +524,21 @@ export const createSessionRuntime = <Client>({
         if (journal && !journal.forget(sessionId)) throw new Error('Cannot consume turn checkpoint');
         check.resume.attempted = true;
         if (!buildOpenCodeUrl || !getOpenCodeAuthHeaders) return;
-        await postRestartContinuation(sessionId, check.resume.id, { buildOpenCodeUrl, getOpenCodeAuthHeaders, fetchImpl });
-        if (restartResumeTimers.get(sessionId) !== check) return;
-        restartResumeTimers.delete(sessionId);
+        const outcome = await sendSyntheticWithConflictRecovery(check.resume.id, {
+          isCurrent: () => restartResumeTimers.get(sessionId) === check,
+          send: (id) => postRestartContinuation(sessionId, id, { buildOpenCodeUrl, getOpenCodeAuthHeaders, fetchImpl }),
+          rotateId: check.resume.rotated ? undefined : async () => {
+            if (restartResumeTimers.get(sessionId) !== check) return null;
+            check.resume.rotated = true;
+            check.resume.id = createMessageId(Date.now());
+            return check.resume.id;
+          },
+          onConflict: (event) => console.warn(formatSyntheticConflictWarning('session-runtime', { sessionID: sessionId }, event)),
+        });
+        if (outcome !== 'aborted' && restartResumeTimers.get(sessionId) === check) restartResumeTimers.delete(sessionId);
       } catch (error) {
         if (restartResumeTimers.get(sessionId) !== check) return;
-        if (resumeErrorFields(error)?.status === 404 || resumeErrorFields(error)?.status === 409) {
-          restartResumeTimers.delete(sessionId);
-          return;
-        }
+        if (resumeErrorFields(error)?.status === 404) { restartResumeTimers.delete(sessionId); return; }
         check.attempt += 1;
         if (check.attempt >= RESTART_RESUME_ATTEMPTS) {
           restartResumeTimers.delete(sessionId);
@@ -593,10 +584,9 @@ export const createSessionRuntime = <Client>({
     }
     turnStarts.clear();
     turnStartReads.clear();
-    const eventId = `opencode-restart-${Date.now()}`;
     const autoResumeSessionIds = [];
     for (const sessionId of interruptedSessionIds) {
-      updateSessionState(sessionId, 'idle', eventId, {
+      updateSessionState(sessionId, 'idle', {
         message: 'Interrupted by OpenCode restart',
         reason: 'opencode-restart',
       });
@@ -695,7 +685,7 @@ export const createSessionRuntime = <Client>({
       settlePendingRequest('permissions', update.sessionId, '');
     }
 
-    updateSessionState(update.sessionId, update.type, update.eventId || `sse-${Date.now()}`, {
+    updateSessionState(update.sessionId, update.type, {
       attempt: update.attempt,
       message: update.message,
       next: update.next,
@@ -713,7 +703,7 @@ export const createSessionRuntime = <Client>({
       running.add(sessionId);
       if ((sessionStates.get(sessionId)?.lastEventAt ?? 0) >= readAt) continue;
       const status = sessionStates.get(sessionId)?.status;
-      if (status !== 'busy' && status !== 'retry') updateSessionState(sessionId, 'busy', `server-adopted-${Date.now()}`);
+      if (status !== 'busy' && status !== 'retry') updateSessionState(sessionId, 'busy');
       else setSessionActivityPhase(sessionId, 'busy');
       if (!turnStarts.get(sessionId)?.running) readBackTurnStart(sessionId);
     }
@@ -723,7 +713,7 @@ export const createSessionRuntime = <Client>({
       endTurn(sessionId);
       setSessionActivityPhase(sessionId, 'cooldown');
       settlePendingRequest('permissions', sessionId, '');
-      updateSessionState(sessionId, 'idle', `server-settled-${Date.now()}`);
+      updateSessionState(sessionId, 'idle');
     }
   };
 

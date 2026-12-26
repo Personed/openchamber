@@ -126,7 +126,7 @@ export function MobilePillComposer(props: MobilePillComposerProps) {
                         dir={suggestion ? 'auto' : undefined}
                         className={cn(
                             'truncate typography-ui-label',
-                            message.trim() ? 'text-foreground' : suggestion ? 'text-muted-foreground' : 'text-muted-foreground/40',
+                            message.trim() ? 'text-foreground' : 'text-muted-foreground',
                         )}
                     >
                         {message.trim()

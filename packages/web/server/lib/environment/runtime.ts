@@ -1,3 +1,4 @@
+import { StringDecoder } from 'node:string_decoder';
 import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import type { spawn as spawnProcess } from 'node:child_process';
@@ -24,7 +25,8 @@ interface EnvironmentRuntimeOptions {
   readOpenCodeServiceEnv?: () => EnvironmentVariables;
   isEnterpriseMode: () => boolean;
   readFile?: typeof fsPromises.readFile;
-  stat?: typeof fsPromises.stat;
+  lstat?: typeof fsPromises.lstat;
+  realpath?: typeof fsPromises.realpath;
   now?: () => number;
   logger?: Pick<Console, 'warn'>;
   commandTimeoutMs?: number;
@@ -64,6 +66,7 @@ const runCommand = ({ spawn, command, cwd, env, timeoutMs }: {
   timeoutMs: number;
 }) => new Promise<CommandOutcome>((resolve) => {
   let stdout = '';
+  const decoder = new StringDecoder('utf8');
   let settled = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   const finish = (outcome: CommandOutcome) => {
@@ -87,7 +90,7 @@ const runCommand = ({ spawn, command, cwd, env, timeoutMs }: {
   }, timeoutMs);
 
   child.stdout?.on('data', (chunk: Buffer) => {
-    stdout += chunk.toString();
+    stdout += decoder.write(chunk);
     if (stdout.length > MAX_COMMAND_OUTPUT_BYTES) {
       try { child.kill('SIGKILL'); } catch { void 0; }
       finish({ ok: false, reason: 'output-too-large' });
@@ -105,7 +108,8 @@ export const createEnvironmentRuntime = ({
   readOpenCodeServiceEnv = () => ({}),
   isEnterpriseMode,
   readFile = fsPromises.readFile,
-  stat = fsPromises.stat,
+  lstat = fsPromises.lstat,
+  realpath = fsPromises.realpath,
   now = Date.now,
   logger = console,
   commandTimeoutMs = DEFAULT_COMMAND_TIMEOUT_MS,
@@ -160,17 +164,29 @@ export const createEnvironmentRuntime = ({
 
   const findCheckoutRoot = async (directory: string) => {
     for (let current = directory; ; current = path.dirname(current)) {
-      const entry = await stat(path.join(current, '.git')).catch(() => null);
+      const entry = await lstat(path.join(current, '.git')).catch(() => null);
       if (entry) return { root: current, isLinkedWorktree: entry.isFile() };
       if (path.dirname(current) === current) return null;
     }
+  };
+
+  const isLinkedBack = async (gitDir: string, checkoutRoot: string) => {
+    const backlink = (await readFile(path.join(gitDir, 'gitdir'), 'utf8').catch(() => '')).trim();
+    if (!backlink) return false;
+    const [linked, root] = await Promise.all([
+      realpath(path.resolve(gitDir, backlink)).catch(() => null),
+      realpath(checkoutRoot).catch(() => null),
+    ]);
+    return linked !== null && root !== null && linked === path.join(root, '.git');
   };
 
   const primaryRootOf = async (checkoutRoot: string) => {
     const content = await readFile(path.join(checkoutRoot, '.git'), 'utf8').catch(() => '');
     const gitDir = /^gitdir:\s*(.+)$/m.exec(content)?.[1]?.trim();
     if (!gitDir) return null;
-    const absolute = path.resolve(checkoutRoot, gitDir).replace(/\\/g, '/');
+    const resolved = path.resolve(checkoutRoot, gitDir);
+    if (!await isLinkedBack(resolved, checkoutRoot)) return null;
+    const absolute = resolved.replace(/\\/g, '/');
     const primary = primaryWorktreeRootFromGitDir(absolute);
     return primary ? path.resolve(primary) : null;
   };

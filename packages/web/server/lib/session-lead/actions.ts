@@ -4,16 +4,17 @@ import { BRIEF_MAX_LENGTH, briefFill, briefForDisplay, changeStrands, holdsStran
 import { answeredAfter, applyDigestChanges, DIGEST_SECTIONS, digestForLead, digestPatch, LEAD_BOT_KEYS, LEAD_COLOR_KEYS, LEAD_HEX_COLOR, LEAD_NO_COLOR, openDigest, parseDigestInput, readLead, sectionInputSchema } from './metadata.js';
 import type { AppliedDigest, LeadDigest } from './metadata.js';
 import type { createDirections } from './directions.js';
-import { createOneAtATime } from './one-at-a-time.js';
 import type { MetadataDecider, SessionMetadata } from '../openchamber-sessions/session-metadata-store.js';
 import type { ControlInput } from '../openchamber-control/contracts.js';
 import type { LeadBriefStore } from './brief-store.js';
 import { decisionInput, pageInput, replySchema, type LeadJournal } from './journal.js';
 import { answeredKey } from './metadata.js';
+import { cardAnchor } from './publication.js';
 import type { createLeadOverview, OverviewLocale } from './overview.js';
 import type { createStrategy } from './strategy.js';
 import type { createTeamStatus } from './team-status.js';
 import type { createPoolStore } from '../pools/store.js';
+import { createKeyedSerializer } from '../shared/keyed-serializer.js';
 
 type Projection = ReturnType<ReturnType<typeof createLeadOverview>['overview']> & {
   strategy: ReturnType<ReturnType<typeof createStrategy>['state']>;
@@ -128,7 +129,7 @@ const applyEdits = (body: string, edits: readonly z.infer<typeof editSchema>[]):
 };
 
 export const createLeadActions = ({ getSession, updateMetadata, hasAvailableIcon, briefs, handOver, createError, journal, answerAdmitted, overview, readPool, readTeam, refreshOverview, strategy, directions, changedOverview, changedBrief, now = Date.now }: LeadActionDependencies) => {
-  const oneBriefWriteAtATime = createOneAtATime();
+  const oneBriefWriteAtATime = createKeyedSerializer();
   const requireLead = async (sessionId: string | null) => {
     if (!sessionId) throw createError('Call this from the lead session itself', 400);
     const session = await getSession(sessionId);
@@ -179,7 +180,7 @@ export const createLeadActions = ({ getSession, updateMetadata, hasAvailableIcon
     });
   };
 
-  const digest = async (sessionId: string | null, input: LeadActionInput) => {
+  const digest = async (sessionId: string | null, input: LeadActionInput, messageId?: string) => {
     const fields = digestInputSchema.safeParse(input);
     if (!fields.success) throw createError('questions, tracks, news and suggestions are lists. Nothing was saved.', 400);
     const session = await requireLead(sessionId);
@@ -214,6 +215,12 @@ export const createLeadActions = ({ getSession, updateMetadata, hasAvailableIcon
     if (!changed || !written) throw createError('The user turned this session back into an ordinary one just now. Nothing was saved.', 409);
     directions?.save(session.id, previous, parsed.changes.tracks, written.digest.updatedAt);
     if (parsed.changes.tracks.length) changedOverview?.(session.id);
+    if (messageId && lead) {
+      const known = new Set(previous?.questions.map(answeredKey));
+      for (const key of written.digest.questions.map(answeredKey)) {
+        if (!known.has(key)) journal.stagePublication(session.id, cardAnchor(messageId, key), lead.at);
+      }
+    }
     const notes = [
       written.answeredRemoved.length > 0 ? 'The user answered the questions in answeredRemoved, so they left the queue; their answers reached you in a message.' : null,
       written.droppedSuggestions.length > 0 ? 'The user dismissed the suggestions in droppedFromSuggestions before, so they were left out. Do not offer them again.' : null,
@@ -379,7 +386,7 @@ export const createLeadActions = ({ getSession, updateMetadata, hasAvailableIcon
     if (action === 'lead.brief' || action === 'lead.digest') {
       const error = leadFieldError(action, input);
       if (error) throw createError(error, 400);
-      return action === 'lead.brief' ? brief(contextSessionId, input) : digest(contextSessionId, input);
+      return action === 'lead.brief' ? brief(contextSessionId, input) : digest(contextSessionId, input, anchor);
     }
     throw createError(`Unsupported lead action: ${action}`, 400);
   };

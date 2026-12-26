@@ -35,7 +35,7 @@ mock.module('@/components/sourceBoard/openTrackerItem', () => ({
 mock.module('@/hooks/useRuntimeAPIs', () => ({ useRuntimeAPIs: () => ({ runtime: { isVSCode: false }, editor: undefined }) }));
 const opened: string[] = [];
 mock.module('../useOpenChatLink', () => ({ useOpenChatLink: () => (href: string) => { opened.push(href); } }));
-mock.module('@/contexts/useThemeSystem', () => ({ useOptionalThemeSystem: () => ({ currentTheme: getDefaultTheme(false) }) }));
+mock.module('@/contexts/useThemeSystem', () => ({ useOptionalThemeSystem: () => ({ currentTheme: getDefaultTheme(false) }), useThemeSystem: () => ({ currentTheme: getDefaultTheme(false) }) }));
 const claims: GuestLinkClaim[] = [];
 let builtIn = false;
 let panelHidden: 'mini-chat' | 'other-project' | null = null;

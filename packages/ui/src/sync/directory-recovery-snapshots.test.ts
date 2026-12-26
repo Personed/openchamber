@@ -118,6 +118,10 @@ describe("directory recovery snapshots", () => {
     const previous = getRuntimeUrlResolver()
     const dom = new Window()
     const animationFrame = Object.getOwnPropertyDescriptor(globalThis, "requestAnimationFrame")
+    const cancelFrame = Object.getOwnPropertyDescriptor(globalThis, "cancelAnimationFrame")
+    Object.defineProperty(globalThis, "cancelAnimationFrame", {
+      configurable: true, value: dom.cancelAnimationFrame.bind(dom),
+    })
     Object.defineProperty(globalThis, "requestAnimationFrame", {
       configurable: true, value: dom.requestAnimationFrame.bind(dom),
     })
@@ -159,6 +163,8 @@ describe("directory recovery snapshots", () => {
       manager.disposeAll()
       if (animationFrame) Object.defineProperty(globalThis, "requestAnimationFrame", animationFrame)
       else Reflect.deleteProperty(globalThis, "requestAnimationFrame")
+      if (cancelFrame) Object.defineProperty(globalThis, "cancelAnimationFrame", cancelFrame)
+      else Reflect.deleteProperty(globalThis, "cancelAnimationFrame")
       await dom.happyDOM.close()
     }
   })
