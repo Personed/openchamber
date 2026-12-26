@@ -1938,7 +1938,7 @@ const maintenance = composeMemoryMaintenance({
   },
   dataDir: OPENCHAMBER_DATA_DIR, agentMemoryRuntime, memoryEnabled: isAgentMemoryEnabled, notify: emitAgentMemoryChangedEvent,
   settings: settingsRuntime, hub: globalMessageStreamHub, client: openCodeSessionClient, quiet: quietCompaction,
-  hiddenSessions, buildOpenCodeUrl, getOpenCodeAuthHeaders, resolveSessionDefaults, isAutoModel,
+  hiddenSessions, chatsScope: scheduledChatsScope, buildOpenCodeUrl, getOpenCodeAuthHeaders, resolveSessionDefaults, isAutoModel,
   trusted: (directory) => openCodeTrust.isTrusted(directory), synced: () => isMemorySyncReconciled(accountSync.status()),
   isLead: sessionLead.isLead, isWarm: sessionWarmingRuntime.isSessionWarm,
   readArchiveOverlay: () => openChamberSessionService.archiveStore.getAll({ requireComplete: true }),

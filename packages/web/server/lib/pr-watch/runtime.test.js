@@ -95,6 +95,10 @@ const createOpenCode = () => {
     const { pathname } = new URL(url);
     if (pathname === '/api/session/active') return json({ data: state.active });
     if (pathname === '/api/session') return json({ data: [], cursor: {} });
+    if (pathname.includes('/message/')) {
+      const message = state.admitted.find((item) => pathname.endsWith('/message/' + item.id));
+      return message ? json({ data: { ...message, type: 'synthetic' } }) : json({}, 404);
+    }
     const match = pathname.match(/^\/api\/session\/([^/]+)\/synthetic$/);
     if (!match) return json({ error: 'not found' }, 404);
     const body = JSON.parse(init.body);
@@ -749,6 +753,27 @@ describe('createPrWatchRuntime', () => {
     await expect(runtime.watch({ sessionID: SESSION, directory: DIRECTORY, url: URL_7 })).resolves.toMatchObject({ watching: { status: 'unknown' } });
   });
 
+  it('keeps a refused wake until its id is actually admitted', async () => {
+    const { tracked, readers, move } = createTracked();
+    const openCode = createOpenCode();
+    const admit = openCode.fetchImpl;
+    const ids = [];
+    openCode.fetchImpl = vi.fn(async (url, init) => {
+      if (url.endsWith('/synthetic')) {
+        ids.push(JSON.parse(init.body).id);
+        if (ids.length === 1) return json({}, 409);
+      }
+      return admit(url, init);
+    });
+    const { runtime, until } = await createRuntime({ openCode });
+    runtime.attach({ trackedItems: tracked, readers });
+    await runtime.watch({ sessionID: SESSION, directory: DIRECTORY, url: URL_7 });
+    move(greenPull());
+    expect(await until(() => runtime.snapshot().watches.length === 0)).toBe(true);
+    expect(openCode.state.admitted).toHaveLength(1);
+    expect(ids).toEqual([ids[0], ids[0]]);
+  });
+
   it('delivers a wake left pending across a restart once, with the same id', async () => {
     const dataDir = await makeDataDir();
     const openCode = createOpenCode();
@@ -896,7 +921,7 @@ describe('createPrWatchRuntime', () => {
     expect(await until(() => runtime.snapshot().watches.length === 0)).toBe(true);
   });
 
-  it('gives up one pull request\'s wake without stranding the next one of the session', async () => {
+  it('retains an undeliverable wake without stranding the next one of the session', async () => {
     const { tracked, readers, move } = createTracked(readEach);
     const openCode = createOpenCode();
     const admit = openCode.fetchImpl;
@@ -913,7 +938,8 @@ describe('createPrWatchRuntime', () => {
     move(pull({ number: 8, checks: { state: 'success' } }), undefined, URL_8);
     expect(await openCode.until(() => openCode.state.admitted.length === 1)).toBe(true);
     expect(openCode.state.admitted[0].metadata.url).toBe(URL_8);
-    expect(await until(() => runtime.snapshot().watches.length === 0)).toBe(true);
+    expect(await until(() => runtime.snapshot().watches.length === 1)).toBe(true);
+    expect(runtime.snapshot().watches).toMatchObject([{ url: URL_7, status: 'waking' }]);
   });
 
   it('stops one pull request of the session, or all of them', async () => {

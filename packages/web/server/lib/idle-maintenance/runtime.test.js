@@ -55,6 +55,11 @@ describe('idle policy', () => {
     expect(parseLearning(JSON.stringify({ ...proposal, evidence: 'All tests pass' }), input.evidence)).toBeNull();
     expect(() => parseLearning(JSON.stringify({ ...proposal, body: 'password: hunter2' }), input.evidence)).toThrow();
     expect(parseLearning('null', input.evidence)).toBeNull();
+    const evidence = 'Neste projeto, use SQLite. Não usamos PostgreSQL.';
+    for (const body of ['Usamos PostgreSQL como banco principal.', 'use SQLite.', 'usamos PostgreSQL.']) {
+      expect(parseLearning(JSON.stringify({ ...proposal, evidence, body }), [evidence])).toBeNull();
+    }
+    expect(parseLearning(JSON.stringify({ ...proposal, evidence }), [evidence, phrase])).toBeNull();
     expect(parseLearning(JSON.stringify({ ...proposal, body: phrase + '\nInvented detail' }), input.evidence)).toBeNull();
     expect(parseLearning(JSON.stringify({ ...proposal, body: phrase + '\nuse Yarn' }), [phrase, 'Never use Yarn.'])).toBeNull();
   });
@@ -325,10 +330,22 @@ describe('server maintenance', () => {
     expect((await memory.read(project)).entries).toEqual([]);
   });
 
+  it('does not save a contradictory single line even when its citation is genuine', async () => {
+    settings = learning;
+    const evidence = 'Use SQLite. Do not use PostgreSQL.';
+    messages[2].text = evidence;
+    client.experimental.generate.text.mockResolvedValue({ text: JSON.stringify({ ...proposal, title: 'Storage', body: 'Use PostgreSQL.', evidence }) });
+    await finishTurn();
+    await status(['empty']);
+    expect((await memory.read(project)).entries).toEqual([]);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
   it('deduplicates short facts with different titles and leaves manual changes alone', async () => {
     settings = learning;
     const note = await memory.create(project, { type: 'preference', title: 'CLI', body: 'Use Bun' });
-    client.experimental.generate.text.mockResolvedValue({ text: JSON.stringify({ ...proposal, body: 'Use   Bun' }) });
+    messages[2].text = 'Use   Bun';
+    client.experimental.generate.text.mockResolvedValue({ text: JSON.stringify({ ...proposal, body: messages[2].text, evidence: messages[2].text }) });
     await finishTurn();
     expect((await status(['empty'])).duplicate).toBe(true);
     const body = 'Use Bun\nUse the standard suite';

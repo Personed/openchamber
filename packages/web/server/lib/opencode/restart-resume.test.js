@@ -138,7 +138,7 @@ describe('restart auto-resume fallback', () => {
     warn.mockRestore();
   });
 
-  it.each([404, 409])('stops transport retries after status %s', async (status) => {
+  it.each([404])('stops transport retries after status %s', async (status) => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const fetchImpl = vi.fn(async () => {
@@ -154,6 +154,23 @@ describe('restart auto-resume fallback', () => {
     expect(fetchImpl).toHaveBeenCalledOnce();
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
+  });
+
+  it.each([true, false])('checks whether a 409 confirmed the same continuation (admitted %s)', async (accepted) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const ids = [];
+    const runtime = createRuntime(async (url, init) => {
+      if (init.method === 'POST') {
+        ids.push(JSON.parse(init.body).id);
+        return jsonResponse(ids.length === 1 ? 409 : 200);
+      }
+      expect(url.endsWith('/message/' + ids[0])).toBe(true);
+      return accepted ? Response.json({ data: { type: 'synthetic', id: ids[0], metadata: { notice: 'opencode-restart' } } }) : jsonResponse(404);
+    });
+    markBusy(runtime, 'session-1');
+    runtime.interruptBusySessionsAfterRestart();
+    await vi.advanceTimersByTimeAsync(RESTART_RESUME_GRACE_MS + 2 * RETRY_MS);
+    expect(ids).toEqual(accepted ? [ids[0]] : [ids[0], ids[0]]);
   });
 
   it('starts a fresh schedule when a second restart interrupts the session again', async () => {
@@ -308,6 +325,7 @@ describe('managed service restart', () => {
       requests.push(url);
       if (init.method === 'POST') {
         sends.push(JSON.parse(init.body));
+        if (mode === 'reboot' && sends.length === 1) return jsonResponse(503);
         return jsonResponse(200);
       }
       if (mode === 'offline' && requests.length === 1) return jsonResponse(503);
@@ -338,6 +356,19 @@ describe('managed service restart', () => {
     if (mode === 'manual') prompt(next, 'msg_manual');
     return { sends, launch };
   };
+
+  it('recovers the same unacknowledged continuation across another host restart', async () => {
+    const { sends, launch } = restart('reboot');
+    await vi.advanceTimersByTimeAsync(RESTART_RESUME_GRACE_MS);
+    expect(sends).toHaveLength(1);
+    runtimes.at(-1).dispose();
+    launch().recoverAfterBoot();
+    await vi.advanceTimersByTimeAsync(RESTART_RESUME_GRACE_MS);
+    expect(sends).toEqual([sends[0], sends[0]]);
+    launch().recoverAfterBoot();
+    await vi.advanceTimersByTimeAsync(RESTART_RESUME_GRACE_MS);
+    expect(sends).toHaveLength(2);
+  });
 
   it.each(['busy', 'offline'])('continues one unfinished user turn once across boots (%s)', async (mode) => {
     const { sends, launch } = restart(mode);

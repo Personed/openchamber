@@ -536,15 +536,17 @@ export const createSessionRuntime = <Client>({
             return;
           }
         }
-        if (journal && !journal.forget(sessionId)) throw new Error('Cannot consume turn checkpoint');
+        if (journal && !journal.reserve(sessionId, check.resume.id)) throw new Error('Cannot save continuation ID');
         check.resume.attempted = true;
         if (!buildOpenCodeUrl || !getOpenCodeAuthHeaders) return;
-        await postRestartContinuation(sessionId, check.resume.id, { buildOpenCodeUrl, getOpenCodeAuthHeaders, fetchImpl });
+        await postRestartContinuation(sessionId, check.resume.id, { buildOpenCodeUrl, getOpenCodeAuthHeaders, fetchImpl }, () => restartResumeTimers.get(sessionId) === check);
         if (restartResumeTimers.get(sessionId) !== check) return;
+        journal?.forget(sessionId);
         restartResumeTimers.delete(sessionId);
       } catch (error) {
         if (restartResumeTimers.get(sessionId) !== check) return;
-        if (resumeErrorFields(error)?.status === 404 || resumeErrorFields(error)?.status === 409) {
+        if (resumeErrorFields(error)?.status === 404) {
+          journal?.forget(sessionId);
           restartResumeTimers.delete(sessionId);
           return;
         }
@@ -559,14 +561,14 @@ export const createSessionRuntime = <Client>({
     })();
   };
 
-  const scheduleRestartResume = (sessionId: string, recoveredUser?: string) => {
+  const scheduleRestartResume = (sessionId: string, recoveredUser?: string, delivery?: string) => {
     cancelRestartResume(sessionId);
     if (isolatedSessionIds.has(sessionId)) return false;
     if (!buildOpenCodeUrl || !getOpenCodeAuthHeaders) return false;
     let resume = restartResumes.get(sessionId);
     if (resume?.attempted) return false;
     if (!resume) {
-      resume = { id: createMessageId(Date.now()), attempted: false };
+      resume = { id: delivery ?? createMessageId(Date.now()), attempted: false };
       restartResumes.set(sessionId, resume);
     }
     const check: ResumeCheck = { timer: null, attempt: 0, resume, recoveredUser };
@@ -778,10 +780,10 @@ export const createSessionRuntime = <Client>({
     trackWaitingPage,
     resetAllSessionActivityToIdle,
     recoverAfterBoot() {
-      for (const { session, user } of journal?.takePrevious() ?? []) {
+      for (const { session, user, delivery } of journal?.takePrevious() ?? []) {
         if (sessionStates.has(session) || latestUserMessages.has(session)) continue;
         latestUserMessages.set(session, user);
-        scheduleRestartResume(session, user);
+        scheduleRestartResume(session, user, delivery);
       }
     },
     interruptBusySessionsAfterRestart,

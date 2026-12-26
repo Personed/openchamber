@@ -58,7 +58,8 @@ pass. A provider, account or model switch stops the scan. It skips attachments,
 synthetic messages, tool output and reasoning.
 Credential and injection filters are best effort. Excerpts can contain private
 project information and are sent to the session provider. A prediction must
-cite an exact user phrase. Each additional fact must match a whole user line.
+cite one of its own body lines. Every fact, even a single one, must match
+a complete user line. Partial quotes can reverse a negation.
 Filter repeated lines within the same scope and memory type, even under other
 titles. A matching title or near duplicate still blocks insertion. When a proposal
 repeats a fact and adds another under the same title, the server can append the

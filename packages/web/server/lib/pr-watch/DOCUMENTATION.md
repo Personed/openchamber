@@ -130,9 +130,11 @@ another is in flight runs once that one is over, after the quiet delay
 (`QUIET_MS`, 500 ms). A second pull request's wake is steered into the turn
 the first one started; each message keeps its own id and is admitted once,
 and the agent reads both, at worst in one turn. The message id is minted and saved before the first attempt,
-and OpenCode answering 409 to a second admission counts as delivered, so a
-crash or a lost response never wakes twice. A 404 ends the watch; other
-failures retry with backoff and are given up after eight attempts. When wired
+and a 409 requires a read of that session's message by ID. Only a synthetic
+message from this watcher for the same URL confirms delivery. A refused
+or unreadable ID is retried unchanged. A 404 on the send ends the watch.
+After eight failures the wake remains visible and persisted, with automatic
+retries paused until a reconnect. Other wakes can still proceed. When wired
 to a hub that exposes `isConnected()`, wake delivery waits until OpenCode
 connects; each hub `connect` clears `failures` and re-arms waking watches
 immediately while still respecting `wake.notBefore`.

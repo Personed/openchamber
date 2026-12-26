@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { z } from 'zod';
+import { matchesWake } from './receipt.js';
 import { assertOpenCodeApiResponse } from '../opencode/prompt-response.js';
 import { unwrapOpenCodeResponse } from '../opencode/response-envelope.js';
 import { createMessageId, escapeAttribute } from '../dispatch-results/runtime.js';
@@ -472,18 +473,20 @@ export function createPrWatchRuntime({
     return unwrapOpenCodeResponse(await response.json().catch(() => null));
   };
 
-
   const clearTimer = (sessionID: string) => {
     const timer = timers.get(sessionID);
     if (timer) clearTimeout(timer);
     timers.delete(sessionID);
   };
 
+  const eligible = (entry: Watch): entry is WakingWatch =>
+    Boolean(entry.wake) && (failures.get(keyOf(entry)) ?? 0) < MAX_DELIVERY_FAILURES;
   const readyAt = (watch: Watch) => watch.wake?.notBefore ?? 0;
 
   const arm = (sessionID: string, minimumDelayMs = quietMs) => {
     if (stopped || !hasWake(sessionID) || !hub.isConnected()) return;
-    const due = Math.min(...watchesOf(sessionID).filter((watch) => watch.wake).map(readyAt));
+    const due = Math.min(...watchesOf(sessionID).filter(eligible).map(readyAt));
+    if (!Number.isFinite(due)) return;
     const delayMs = Math.max(minimumDelayMs, due - now());
     clearTimer(sessionID);
     const timer = setTimeout(() => {
@@ -511,13 +514,13 @@ export function createPrWatchRuntime({
     await commit(sessionID);
   };
 
-  const retry = (watch: Watch, cause: unknown) => {
+  const retry = (watch: Watch) => {
     if (stopped || !hub.isConnected() || !isCurrent(watch)) return undefined;
     const count = (failures.get(keyOf(watch)) ?? 0) + 1;
     failures.set(keyOf(watch), count);
     if (count >= MAX_DELIVERY_FAILURES) {
-      console.warn(`[pr-watch] giving up waking ${watch.sessionID}: ${cause}`);
-      return drop(watch);
+      console.warn(`[pr-watch] wake pending until reconnect for ${watch.sessionID} after ${count} attempts`);
+      return arm(watch.sessionID, 0);
     }
     arm(watch.sessionID, retryDelayMs(count));
     return undefined;
@@ -529,7 +532,7 @@ export function createPrWatchRuntime({
       deferred.add(sessionID);
       return;
     }
-    const waking = watchesOf(sessionID).filter((entry): entry is WakingWatch => Boolean(entry.wake && !enriching.has(entry)));
+    const waking = watchesOf(sessionID).filter((entry): entry is WakingWatch => eligible(entry) && !enriching.has(entry));
     const watch = waking.find((entry) => readyAt(entry) <= now());
     if (!watch) {
       if (waking.length > 0) arm(sessionID);
@@ -548,11 +551,11 @@ export function createPrWatchRuntime({
     const { sessionID } = watch;
     const archive = await readArchiveState(sessionID).catch(() => 'unknown');
     if (!isCurrent(watch)) return undefined;
-    if (archive !== 'active') return archive === 'archived' ? drop(...watchesOf(sessionID)) : retry(watch, 'could not read whether the session is archived');
+    if (archive !== 'active') return archive === 'archived' ? drop(...watchesOf(sessionID)) : retry(watch);
     try {
       if (await routeWake(sessionID, buildWakeMessage(watch), `${keyOf(watch)}@${watch.startedAt}`)) return drop(watch);
-    } catch (error) {
-      return retry(watch, failureMessage(error) ?? String(error));
+    } catch {
+      return retry(watch);
     }
     if (!watch.wake.messageID) {
       watch.wake.messageID = createMessageId(now());
@@ -565,8 +568,13 @@ export function createPrWatchRuntime({
         body: { id: watch.wake.messageID, ...buildWakeMessage(watch), delivery: 'steer', resume: true },
       });
     } catch (error) {
+      if (!isCurrent(watch)) return;
       const status = hasHttpStatus(error) ? error.status : undefined;
-      if (status !== 409 && status !== 404) return retry(watch, failureMessage(error) ?? String(error));
+      if (status === 409) {
+        const path = `/api/session/${encodeURIComponent(sessionID)}/message/${encodeURIComponent(watch.wake.messageID)}`;
+        const saved = await openCodeRequest(path).catch(() => null);
+        if (!matchesWake(saved, watch.wake.messageID, watch.url)) return retry(watch);
+      } else if (status !== 404) return retry(watch);
     }
     return drop(watch);
   }
