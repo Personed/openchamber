@@ -565,3 +565,43 @@ A tracked branch names the account its repository is bound to. When that account
 ### Why a label edit sends what changed and not the whole set
 
 GitHub's `PUT .../labels` replaces every label, so a set built from anything less than the item's full list deletes the rest: the board once read six labels per item and an edit silently removed the seventh and eighth. The editor now sends the names the user ticked and unticked, and the write adds and removes only those, so labels the board did not show or someone added meanwhile stay. Lists still read every label (`labels(first: 100)`) so the editor shows the real set. GitLab, Gitea and extension hosts keep the whole set (`labels` in the same body): their lists carry every label, and their extension wire is a public contract.
+
+## GitHub App project import
+
+The browser owner registers a private App for one GitHub account (personal or organization), installs it on that account with the repositories selected on GitHub, then authorizes the App as a user. The manifest requests Contents and Metadata read permissions and disables webhooks. An OAuth user access token supplies the intersection of that user's access and the App's installation grants. The App's credentials stay in the machine-local protected vault; the registration response's private key and webhook secret are discarded. The OAuth/gh accounts used by the existing Source Control provider are separate and never substitute for an App grant.
+
+- App setup and catalog routes are under `/api/source-control/github/app`, protected by the password-authenticated browser session on the host that shares the OpenCode filesystem. Account sign-in sessions, URL tokens, paired bearer clients and passwordless access cannot manage the App or import its repositories. The operator pins an HTTPS origin through `OPENCHAMBER_GITHUB_APP_ORIGIN` for non-loopback access and configures trusted proxies when TLS terminates elsewhere. Setup is disabled until protected storage is available; headless installations use the existing external vault key file (`OPENCHAMBER_PLUGIN_KEY_FILE`).
+- Setup starts with an expiring state and separate callback-scoped Lax and API-scoped Strict HttpOnly cookies. GitHub's top-level return stages the code and redirects to a fixed completion page. Only a same-origin authenticated request carrying the initiating browser's transaction cookie can consume it. The PKCE verifier, provider code, App client secret and tokens never cross the JSON boundary. A second password session issued in the same second can have an identical session JWT, so the independent transaction cookie binds the flow to its initiating browser. The application accepts no installation ID from a callback.
+- One file lock serializes grant changes and token renewal across server processes, and a queue serializes work in one process. A failed reconnect leaves the previous credential record unchanged. GitHub rotates expiring user tokens; refresh validates the returned user identity and replaces the saved grant only after success. The host fails closed on a missing or unreadable vault. The App's private key is not stored, even in the vault.
+- The catalog reads `/user/installations` and `/user/installations/{id}/repositories`, pages up to 100 entries, distinguishes unavailable, rate-limited and empty answers, refuses suspended installations and does not persist listing results. An import revalidates the exact IDs with the current user grant, requests a single-repository Contents-read scoped user token, and confirms that the issued token lists exactly the requested repository. The clone receives only that scoped token through the existing endpoint-bound credential broker; there is no broader-token fallback, saved transport binding or automatic push permission. A disconnect clears the local credentials without deleting the GitHub App, its installation or already cloned files.
+
+### Why a separate App grant
+
+An ordinary GitHub OAuth account can hold a broader `repo` scope, and a GitHub App installation token alone could access repositories the requesting user cannot. The App user grant proves the intersection and the scoped token narrows the credential used for Git transfer. The complete import and later push/read actions remain separate decisions; a user can still configure existing Source Control accounts using their normal workflow. An interrupted external registration may leave an App in GitHub's settings; the host does not silently remove remote Apps.
+
+## Managed App development
+
+The read-only import path remains separate from optional development consent.
+The owner-only policy binds a live App grant, installation, repository, default
+branch, visibility and the registered imported checkout. The managed agent
+tool admits scoped branch preparation, explicit-path commits, non-forced push,
+draft pull requests, own issues and exact-head CI. The app runtime composes
+policy, Git and resource services once, rechecking managed runtime and host
+control availability at authorization. Enterprise and non-managed runtimes
+refuse agent writes. The existing legacy OAuth/CLI account remains separate
+and is never a fallback for App actions. See the agent-tool module for the
+callback boundary and timer-based resumption; App-specific PR event wake is
+not present. GitHub may independently launch workflows on a push or PR, so
+reviewed workflow configuration and protected refs without bypass remain
+operator prerequisites, not claims proven by the local approval form.
+
+### When a skipped job can be left out of the CI result
+
+An optional job omitted by a workflow condition can coexist with successful CI.
+Only omit a completed skipped check when its suite ID matches a successful
+workflow run for the same repository and published HEAD. The returned check
+list still includes it. A neutral check or a skipped check without that
+evidence stays inconclusive. The caller can supply exact job names in
+`requiredChecks`. Each needs an actual successful check. Missing or skipped
+names appear in `unverifiedChecks`. Failed and pending work takes precedence.
+This summary does not authorize merging or claim to reproduce branch rules.

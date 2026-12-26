@@ -1,3 +1,4 @@
+import { GITHUB_AGENT_ACTIONS, GITHUB_AGENT_TOOL } from '../agent-tool/github-tool.js';
 import express from 'express';
 import { isHubRequest } from '../upstreams/own-origin.js';
 import { OPENCHAMBER_PROJECT_ACTIONS_ACTIONS, OPENCHAMBER_TERMINAL_ACTIONS } from './actions.js';
@@ -33,6 +34,7 @@ const isAction = (value: unknown): value is string => typeof value === 'string';
 const isControlInput = (value: unknown): value is ControlInput => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
 const AGENT_TOOL_ONLY_ACTIONS = new Map<string, string>([
+  ...GITHUB_AGENT_ACTIONS.map((action): [string, string] => [action, GITHUB_AGENT_TOOL]),
   ...OPENCHAMBER_TERMINAL_ACTIONS.map((action): [string, string] => [action, 'openchamber_terminal']),
   ...OPENCHAMBER_PROJECT_ACTIONS_ACTIONS.map((action): [string, string] => [action, 'openchamber_actions']),
 ]);

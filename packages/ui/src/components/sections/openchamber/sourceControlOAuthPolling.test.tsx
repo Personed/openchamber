@@ -106,7 +106,6 @@ function useState<Value>(initialValue: Value): [Value, (next: Value | ((value: V
     },
   ];
 }
-
 const fragment = Symbol('Fragment');
 const jsx = <Props extends object>(type: Component<Props> | string | symbol, props: Props & ElementProps): TestNode => {
   if (type === fragment) return props.children ?? null;
@@ -126,12 +125,10 @@ function useSyncExternalStore<Value>(subscribe: (listener: () => void) => () => 
   useEffect(() => subscribe(() => {}), [subscribe]);
   return snapshot();
 }
-
 const memo = <Props extends object>(component: Component<Props>): Component<Props> => component;
 const ReactMock = { useCallback, useEffect, useLayoutEffect: useEffect, useRef, useState, useMemo, useSyncExternalStore, memo, useDebugValue: () => {} };
 const jsxRuntime = { Fragment: fragment, jsx, jsxs: jsx, jsxDEV: jsx };
-
-let runtimeKey = 'runtime-a';
+let runtimeKey = 'runtime-a', runtimeGeneration = 0;
 let runtimeWillChange: (() => void) | null = null;
 const runtimeChanged = new Set<() => void>();
 let nextTimerId = 1;
@@ -384,6 +381,8 @@ mock.module('@/lib/utils', () => ({
 }));
 mock.module('@/lib/runtime-switch', () => ({
   getRuntimeKey: () => runtimeKey,
+  getRuntimeApiBaseUrl: () => '', isSshForwardedRuntime: () => false,
+  captureRuntimeInstance: () => { const key = runtimeKey, generation = runtimeGeneration; return () => key === runtimeKey && generation === runtimeGeneration; },
   isTransientRuntimeKey: () => false,
   subscribeRuntimeEndpointWillChange: (listener: () => void) => {
     runtimeWillChange = listener;
@@ -396,7 +395,6 @@ mock.module('@/lib/runtime-switch', () => ({
     return () => { runtimeChanged.delete(listener); };
   },
 }));
-
 const { GitHubComAccountSection } = await import('./GitHubComAccountSection');
 const { SourceControlProviderCard } = await import('../integrations/SourceControlProviderCard');
 const { repositoryBindingOwner } = await import('@/lib/source-control/repository-binding');
@@ -505,6 +503,7 @@ function deferred<Value>() {
 
 const switchRuntime = (): void => {
   runtimeKey = 'runtime-b';
+  runtimeGeneration += 1;
   runtimeWillChange?.();
   runtimeChanged.forEach((listener) => listener());
 };
@@ -516,6 +515,7 @@ beforeEach(() => {
   hookIndex = 0;
   pendingEffects = [];
   runtimeKey = 'runtime-a';
+  runtimeGeneration += 1;
   runtimeWillChange = null;
   runtimeChanged.clear();
   nextTimerId = 1;

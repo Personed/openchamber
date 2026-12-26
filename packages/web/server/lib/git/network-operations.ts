@@ -10,7 +10,7 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import { createGitCredentialBroker, GIT_CREDENTIAL_NONCE_ENV } from './credential-broker.js';
 import { gitLfsCredentialEndpointAliases, normalizeGitRemoteEndpoint, parseGitCredentialReference } from './credential-resolver.js';
-import { applyManagedSshKey, managedBaseConfigArgs, managedConfigKeysArgs, managedEnvironment, managedHttpsConfigArgs, managedTransferConfig } from './managed-transport.js';
+import { applyManagedSshKey, isolateManagedHome, managedBaseConfigArgs, managedConfigKeysArgs, managedEnvironment, managedHttpsConfigArgs, managedTransferConfig } from './managed-transport.js';
 import { createNetworkOperationPlanner, isChangeReviewRemote } from './network-operation-plan.js';
 import { createNetworkOperationRegistry, expectedHydrationStatus, isSafeDisplayEndpoint } from './network-operation-registry.js';
 import { createGitRedactor, redactGitText } from './redaction.js';
@@ -21,13 +21,12 @@ import { createLfsFileScanner, discoverLfs, resolveLfsPushConfig, LFS_CLIENT_MIS
 import { checkoutAuxiliaryOf, hydrationError, hydrationFailure, parseHydrationSubmodules, resolveHydrationSubmodule, withDerivedFromRemote } from './hydration-results.js';
 import { fingerprintRemoteUrl, redactRemoteUrl } from '../source-control/url-redaction.js';
 import { birthtimeHoldsStill } from './directory-birthtime.js';
+import { createCheckoutPublication, directoryIdentity, contentDigest } from './checkout-publication.js';
 import { normalizeGitOutputPath } from './output-path.js';
 import { GIT_COMMON_DIR_ARGS } from './worktree-type.js';
 import { readWorktreeRecords } from './worktree-registry.js';
 import { directoryReachability } from '../directory-reachability/index.js';
 import { spawnGit, type GitProcess, type StartGit } from '../git-process/index.js';
-import type { Stats } from 'node:fs';
-import type { BinaryLike } from 'node:crypto';
 import type { LfsEndpoint, LfsObjectEntry } from './lfs-discovery.js';
 import type { JsonValue } from '../shared/json-values.js';
 import type { AuditPlan, AuditResultInput } from '../source-control/audit-storage.js';
@@ -37,7 +36,7 @@ import type {
   Completion, ContributorPlan, ContributorTransferSource, CopiedCheckoutEntry,
   ExecutionControls, ExecutionPlan, ExistingPlan, HydrationInput,
   HydrationInspectionInput, HydrationPart, HydrationPlan, HydrationRequirementWithEndpoint,
-  LeasedTransportContext, LocalGitOptions, LstatSnapshot, NetworkOperationsOptions,
+  LeasedTransportContext, LocalGitOptions, NetworkOperationsOptions,
   PhaseOptions, PostCheckoutHookAction,
   PublicFailure, RunOptions, RunResult, SourceRequest, SyncPlan, TransportContext,
   TransportPlan, TrustedDirectoriesOptions,
@@ -102,7 +101,8 @@ const contributorFields = <Value>(value: Value): ContributorFields => {
   if (!hasContributorFields(value)) throw new TypeError('Contributor source fields are missing');
   return value;
 };
-type ResolvedCredential = Awaited<ReturnType<NonNullable<NetworkOperationsOptions['credentialResolver']>['resolve']>>;
+type ProviderResolvedCredential = Awaited<ReturnType<NonNullable<NetworkOperationsOptions['credentialResolver']>['resolve']>>;
+type ResolvedCredential = ProviderResolvedCredential | Omit<Extract<ProviderResolvedCredential, { transport: 'https' }>, 'actor'>;
 const managedCredential = (credential: ResolvedCredential) => {
   if (!('transport' in credential)) throw new TypeError('Managed Git credential is missing');
   return credential;
@@ -211,25 +211,8 @@ const createIndexFilesStream = (scanner: ReturnType<typeof createLfsFileScanner>
 const singleRefFetchRefspec = (sourceRef: string, destinationRef: string) => (
   `${destinationRef.startsWith('refs/remotes/') ? '+' : ''}${sourceRef}:${destinationRef}`
 );
-const fileIdentity = (stats: Stats) => `${stats.dev}:${stats.ino}`;
-const directoryIdentity = (stats: Stats, birthtimeHolds: boolean) => (birthtimeHolds
-  ? `${fileIdentity(stats)}:${stats.birthtimeMs}` : fileIdentity(stats));
-const lstatSnapshot = (stats: Stats) => ({
-  identity: fileIdentity(stats),
-  mode: stats.mode,
-  size: stats.size,
-  mtimeMs: stats.mtimeMs,
-  ctimeMs: stats.ctimeMs,
-});
-const sameLstat = (stats: Stats, snapshot: LstatSnapshot) => stats
-  && fileIdentity(stats) === snapshot.identity
-  && stats.mode === snapshot.mode
-  && stats.size === snapshot.size
-  && stats.mtimeMs === snapshot.mtimeMs
-  && stats.ctimeMs === snapshot.ctimeMs;
-const contentDigest = (value: BinaryLike) => crypto.createHash('sha256').update(value).digest('base64url');
 const publicTransportForContributor = () => ({
-  mode: 'managed', verification: { status: 'verified', method: 'credential' },
+  mode: 'managed' as const, verification: { status: 'verified', method: 'credential' },
 });
 
 const TRUSTED_DIRECTORIES_READ_TIMEOUT_MS = 5_000;
@@ -385,6 +368,8 @@ export function createNetworkOperations({
   onCheckoutHydrated,
   trustedDirectoriesConfig,
 }: NetworkOperationsOptions = {}) {
+  const { copyCheckout, checkoutMatches, quarantineAndClean } = createCheckoutPublication(fsImpl, pathImpl);
+  const githubAppClones = new Map<string, { remoteUrl: string; authorize: () => Promise<string> }>();
   if (!(validateGitTransportContext instanceof Function) || !(credentialResolver?.resolve instanceof Function)) {
     throw new TypeError('Git network operation dependencies are invalid');
   }
@@ -761,9 +746,13 @@ export function createNetworkOperations({
       throw operationError('RUNTIME_UNSUPPORTED', 'Anonymous Git transport requires HTTPS', 501);
     }
     const { env, configuredKeys } = await transferConfig(plan, endpoint.protocol, controls, deadline);
-    let credential: Extract<Awaited<ReturnType<NonNullable<NetworkOperationsOptions['credentialResolver']>['resolve']>>, { mode: 'managed' }> | undefined;
+    let credential: Extract<ResolvedCredential, { mode: 'managed' }> | undefined;
     try {
-      if (!anonymous) credential = managedCredential(await awaitPhase(() => occupied(credentialResolver).resolve({
+      const appClone = githubAppClones.get(plan.operationId);
+      if (appClone && plan.target.operation === 'clone' && !plan.auxiliaryKind && !plan.directory && plan.rawEndpoint === appClone.remoteUrl) {
+        const password = await awaitPhase(appClone.authorize, controls, deadline);
+        credential = { mode: 'managed', transport: 'https', username: 'x-access-token', password, allowedEndpoint: endpoint };
+      } else if (!anonymous) credential = managedCredential(await awaitPhase(() => occupied(credentialResolver).resolve({
         mode: 'managed',
         credentialId: plan.credentialId,
         endpoint,
@@ -793,7 +782,7 @@ export function createNetworkOperations({
         credential: httpsCredential,
         endpointAliases: plan.auxiliaryKind === 'lfs' ? gitLfsCredentialEndpointAliases(httpsCredential.allowedEndpoint, plan.lfsDerivedFromRemote) : [],
       });
-      if (httpsCredential.actor) controls.updateTransportMetadata(httpsCredential.actor, plan.transportRole);
+      if ('actor' in httpsCredential && httpsCredential.actor) controls.updateTransportMetadata(httpsCredential.actor, plan.transportRole);
       configArgs.push(...lease.gitConfigArgs);
       Object.assign(env, lease.env);
       return {
@@ -937,7 +926,7 @@ export function createNetworkOperations({
   function localGit(directory: string, args: string[], controls: ExecutionControls | undefined, deadline: number, options: LocalGitOptions & { rawOutput: true }): Promise<Buffer>;
   function localGit(directory: string, args: string[], controls: ExecutionControls | undefined, deadline: number, options?: LocalGitOptions & { rawOutput?: false }): Promise<string>;
   async function localGit(directory: string, args: string[], controls: ExecutionControls | undefined, deadline: number, {
-    input, allowedCodes = [0], disableLfsFilters = false,
+    input, allowedCodes = [0], disableLfsFilters = false, isolatedConfig = false,
     maxOutputBytes = outputLimitBytes, rawOutput = false,
     onStdout,
   }: LocalGitOptions = {}): Promise<string | Buffer> {
@@ -946,8 +935,10 @@ export function createNetworkOperations({
     const filterArgs = disableLfsFilters ? [
       '-c', 'filter.lfs.process=', '-c', 'filter.lfs.smudge=', '-c', 'filter.lfs.required=false',
     ] : [];
+    const base = isolatedConfig ? managedEnvironment(Object.fromEntries(Object.entries(inheritedEnv).filter(([key]) => !/^GIT_/i.test(key))), platform) : inheritedEnv;
+    if (isolatedConfig) isolateManagedHome(base, platform);
     const env = {
-      ...inheritedEnv, GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1',
+      ...base, GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1',
       GIT_ALLOW_PROTOCOL: '', GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1',
     };
     const result = await run({
@@ -1923,102 +1914,6 @@ export function createNetworkOperations({
     }
   };
 
-  const copyCheckout = async (source: string, destination: string, copiedEntries: CopiedCheckoutEntry[], controls: ExecutionControls, deadline: number, birthtimeHolds: boolean): Promise<void> => {
-    const entries = await awaitPhase(() => fsImpl.readdir(source), controls, deadline);
-    for (const entry of entries) {
-      const sourcePath = pathImpl.join(source, entry);
-      const destinationPath = pathImpl.join(destination, entry);
-      const sourceStats = await awaitPhase(() => fsImpl.lstat(sourcePath), controls, deadline);
-      if (sourceStats.isDirectory()) {
-        await awaitMutation(() => fsImpl.mkdir(destinationPath), controls, deadline, async () => {
-          copiedEntries.push({ path: destinationPath, kind: 'directory', identity: directoryIdentity(await fsImpl.lstat(destinationPath), birthtimeHolds) });
-        });
-        await copyCheckout(sourcePath, destinationPath, copiedEntries, controls, deadline, birthtimeHolds);
-      } else if (sourceStats.isSymbolicLink()) {
-        const link = await awaitPhase(() => fsImpl.readlink(sourcePath), controls, deadline);
-        await awaitMutation(() => fsImpl.symlink(link, destinationPath), controls, deadline, async () => {
-          copiedEntries.push({ path: destinationPath, kind: 'symlink', snapshot: lstatSnapshot(await fsImpl.lstat(destinationPath)), link });
-        });
-      } else if (sourceStats.isFile()) {
-        await awaitMutation(() => fsImpl.copyFile(sourcePath, destinationPath, fsConstants.COPYFILE_EXCL), controls, deadline, async () => {
-          copiedEntries.push({
-            path: destinationPath,
-            kind: 'file',
-            snapshot: lstatSnapshot(await fsImpl.lstat(destinationPath)),
-            contentDigest: contentDigest(await fsImpl.readFile(destinationPath)),
-          });
-        });
-      } else {
-        throw operationError('CONFLICT', 'Clone checkout contains an unsupported filesystem entry', 409);
-      }
-    }
-  };
-
-  const checkoutMatches = async (quarantined: string, destination: string, destinationIdentity: string | undefined, copiedEntries: CopiedCheckoutEntry[], birthtimeHolds: boolean) => {
-    const rootStats = await fsImpl.lstat(quarantined);
-    if (!rootStats.isDirectory() || directoryIdentity(rootStats, birthtimeHolds) !== destinationIdentity) return false;
-    const expected = new Map(copiedEntries.map((entry) => [pathImpl.relative(destination, entry.path), entry]));
-    const inspect = async (directory: string, relativeDirectory = ''): Promise<boolean> => {
-      const names = await fsImpl.readdir(directory);
-      for (const name of names) {
-        const relative = relativeDirectory ? pathImpl.join(relativeDirectory, name) : name;
-        const entry = expected.get(relative);
-        if (!entry) return false;
-        const entryPath = pathImpl.join(directory, name);
-        const stats = await fsImpl.lstat(entryPath);
-        if (entry.kind === 'directory') {
-          if (!stats.isDirectory() || directoryIdentity(stats, birthtimeHolds) !== entry.identity || !await inspect(entryPath, relative)) return false;
-        } else if (!sameLstat(stats, entry.snapshot)) {
-          return false;
-        } else if (entry.kind === 'symlink') {
-          if (!stats.isSymbolicLink() || await fsImpl.readlink(entryPath) !== entry.link) return false;
-        } else if (!stats.isFile() || contentDigest(await fsImpl.readFile(entryPath)) !== entry.contentDigest) {
-          return false;
-        }
-        expected.delete(relative);
-      }
-      return true;
-    };
-    return await inspect(quarantined) && expected.size === 0;
-  };
-
-  const quarantineAndClean = async (target: string, operationId: string, matches: (moved: string) => Promise<boolean>) => {
-    const quarantine = await fsImpl.mkdtemp(pathImpl.join(
-      pathImpl.dirname(target), `.openchamber-quarantine-${operationId}-`,
-    ));
-    const moved = pathImpl.join(quarantine, 'object');
-    try {
-      await fsImpl.rename(target, moved);
-    } catch (cause) {
-      const error = errorFields(cause);
-      try { await fsImpl.rm(quarantine, { recursive: true, force: true }); } catch { void 0; }
-      if (error?.code === 'ENOENT') return { removed: true, changed: false, failed: false };
-      return { removed: false, changed: false, failed: true };
-    }
-    let owned = false;
-    try { owned = await matches(moved); } catch { void 0; }
-    if (owned) {
-      try {
-        await fsImpl.rm(quarantine, { recursive: true, force: true });
-        return { removed: true, changed: false, failed: false };
-      } catch {
-        return { removed: false, changed: false, failed: true };
-      }
-    }
-    try {
-      try {
-        await fsImpl.lstat(target);
-        return { removed: false, changed: true, failed: true };
-      } catch (cause) {
-        if (errorFields(cause)?.code !== 'ENOENT') return { removed: false, changed: true, failed: true };
-      }
-      await fsImpl.rename(moved, target);
-      await fsImpl.rm(quarantine, { recursive: true, force: true });
-      return { removed: false, changed: true, failed: false };
-    } catch {
-      return { removed: false, changed: true, failed: true };
-    }
-  };
 
   const executeClone = async (plan: ClonePlan, controls: ExecutionControls, deadline = Date.now() + timeoutMs) => {
     let temporaryIdentity: string | undefined;
@@ -2040,8 +1935,9 @@ export function createNetworkOperations({
       else {
         context = await transport(plan, controls, deadline);
         if (plan.transportMode === 'managed') await controls.markStepCompleted('authenticated');
+        const appClone = githubAppClones.has(plan.operationId);
         await commandResult({ ...plan, directory: pathImpl.dirname(plan.destination) }, controls, [
-          'clone', '--no-checkout', '--', occupied(plan.rawEndpoint), plan.temporaryDirectory,
+          'clone', '--no-checkout', ...(appClone ? ['--template='] : []), '--', occupied(plan.rawEndpoint), plan.temporaryDirectory,
         ], { ...context, env: { ...context.env, GIT_LFS_SKIP_SMUDGE: '1' } }, deadline, { transfer: true });
         await controls.markStepCompleted('transferred');
         if (directoryIdentity(await awaitPhase(() => fsImpl.stat(plan.temporaryDirectory), controls, deadline), birthtimeHolds) !== temporaryIdentity) {
@@ -2069,7 +1965,7 @@ export function createNetworkOperations({
               throw operationError('UNKNOWN', 'Clone credential cleanup failed', 500);
             }
             context = undefined;
-            await localGit(plan.temporaryDirectory, ['checkout', '--force'], controls, deadline, { disableLfsFilters: true });
+            await localGit(plan.temporaryDirectory, ['checkout', '--force'], controls, deadline, { disableLfsFilters: true, isolatedConfig: appClone });
             const hydration = await hydrateCheckout({
               ...plan,
               directory: plan.temporaryDirectory,
@@ -2099,18 +1995,20 @@ export function createNetworkOperations({
             try {
               const blocked = phaseError(controls, deadline);
               if (blocked) throw blocked;
-              if (!(bindClonedRepository instanceof Function)) throw new Error('Clone binding persistence is unavailable');
-              await bindClonedRepository({
-                directory: plan.destination, approvedEndpoint: occupied(plan.rawEndpoint),
-                transportMode: plan.transportMode, credentialId: plan.credentialId,
-                unverifiedConfirmed: plan.unverifiedConfirmed,
-                providerAccount: plan.providerAccount,
-                auxiliaryGrants: plan.auxiliaryGrants.filter((grant) => {
-                  const entries = grant.kind === 'submodule' ? hydration.submodules : hydration.lfs;
-                  return entries.some((entry) => entry.endpoint?.fingerprint === grant.endpoint.fingerprint);
-                }),
-              });
-              await controls.markStepCompleted('updated-local-repository');
+              if (!githubAppClones.has(plan.operationId)) {
+                if (!(bindClonedRepository instanceof Function)) throw new Error('Clone binding persistence is unavailable');
+                await bindClonedRepository({
+                  directory: plan.destination, approvedEndpoint: occupied(plan.rawEndpoint),
+                  transportMode: plan.transportMode, credentialId: plan.credentialId,
+                  unverifiedConfirmed: plan.unverifiedConfirmed,
+                  providerAccount: plan.providerAccount,
+                  auxiliaryGrants: plan.auxiliaryGrants.filter((grant) => {
+                    const entries = grant.kind === 'submodule' ? hydration.submodules : hydration.lfs;
+                    return entries.some((entry) => entry.endpoint?.fingerprint === grant.endpoint.fingerprint);
+                  }),
+                });
+                await controls.markStepCompleted('updated-local-repository');
+              }
               if (['succeeded', 'not-needed'].includes(hydration.status)) result = { state: 'succeeded', hydration };
               else {
                 const specific = [...hydration.submodules, ...hydration.lfs]
@@ -2137,7 +2035,8 @@ export function createNetworkOperations({
       } else if (error?.code === 'EEXIST') result = terminal('conflicted', 'CONFLICT', 'Clone destination already exists');
       else if (requiredErrorFields(cause).cancelled || error.timedOut || controls.isCancellationRequested()) result = cancellationResult(plan, controls, error);
       else {
-        const code = error.code === 'CONFLICT' || error.code === 'RUNTIME_UNSUPPORTED' ? error.code : 'TRANSPORT_FAILED';
+        const appAuthFailure = githubAppClones.has(plan.operationId) && (error.code === 'AUTHENTICATION_REQUIRED' || error.code === 'AUTHENTICATION_FAILED');
+        const code = error.code === 'CONFLICT' || error.code === 'RUNTIME_UNSUPPORTED' || appAuthFailure ? knownErrorCode(error.code) : 'TRANSPORT_FAILED';
         result = terminal(code === 'CONFLICT' ? 'conflicted' : 'failed', code, createGitRedactor({
           secrets: [...(context?.secrets ?? []), plan.destination, plan.temporaryDirectory],
         }).error(cause));
@@ -2651,6 +2550,30 @@ export function createNetworkOperations({
       return executeOperation(operationId, deadline);
     },
     execute: executeOperation,
+    async cloneGithubAppRepository({ remoteUrl, destinationPath, installationId, repositoryId, authorize }: {
+      remoteUrl: string; destinationPath: string; installationId: number; repositoryId: number; authorize: () => Promise<string>;
+    }) {
+      if (!/^https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9-]{0,98}\/[A-Za-z0-9_.-]{1,100}\.git$/.test(remoteUrl)
+        || !Number.isSafeInteger(installationId) || installationId <= 0 || !Number.isSafeInteger(repositoryId) || repositoryId <= 0) {
+        throw operationError('INVALID_REQUEST', 'GitHub App clone target is invalid', 400);
+      }
+      const deadline = Date.now() + timeoutMs;
+      const plans = await awaitPhase(() => planner.planNetworkOperation({ operation: 'clone', remoteUrl, destinationPath, transportMode: 'anonymous' }), undefined, deadline);
+      if (!isClonePlan(plans.internalPlan) || plans.internalPlan.rawEndpoint !== remoteUrl) throw operationError('INVALID_REQUEST', 'GitHub App clone target changed', 400);
+      const operationId = plans.publicPlan.operationId;
+      if (githubAppClones.has(operationId)) throw operationError('CONFLICT', 'GitHub App clone is already running', 409);
+      const transport = publicTransportForContributor();
+      const credentialId = `github-app:${installationId}:${repositoryId}:${operationId}`;
+      const internalPlan = { ...plans.internalPlan, transport, transportMode: 'managed' as const, credentialId };
+      const publicPlan = { ...plans.publicPlan, transport };
+      githubAppClones.set(operationId, { remoteUrl, authorize });
+      try {
+        await registerWithAudit({ publicPlan, internalPlan });
+        return await executeOperation(operationId, deadline);
+      } finally {
+        githubAppClones.delete(operationId);
+      }
+    },
     async cloneRepository({ remoteUrl, destinationPath, gitIdentityId, unverifiedConfirmed }: {
       remoteUrl: string; destinationPath: string; gitIdentityId?: string | undefined; unverifiedConfirmed?: boolean;
     }) {

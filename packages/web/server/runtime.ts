@@ -213,6 +213,7 @@ import { createRelayService, relayBlockedByEnterprise } from './lib/relay/servic
 import { createRelayHostLock } from './lib/relay/host-lock.js';
 import { createRelayKeyStore } from './lib/relay/key-store.js';
 import { createAgentToolRuntime } from './lib/agent-tool/runtime.js';
+import { parseGithubToolMessage, parseGithubToolSession } from './lib/agent-tool/github-tool.js';
 import { createBrowserControlBroker } from './lib/browser-control/broker.js';
 import { createBrowserClientEvents } from './lib/browser-control/client-events.js';
 import { createBrowserControlRouter, type BrowserProviderReset } from './lib/browser-control/provider.js';
@@ -1123,13 +1124,11 @@ const sessionGoalRuntime = createSessionGoalRuntime({
     });
   },
 });
-
 const openCodeSessionClient = (directory?: string) => createOpenCodeClient({
   baseUrl: buildOpenCodeUrl('/', '').replace(/\/$/, ''), headers: getOpenCodeAuthHeaders(), directory, beforeRequest: assertSessionMoveWriteAllowed,
 });
 configureIntegrateSessions({ client: () => openCodeSessionClient(), listProjects: readProjectPaths(() => readSettingsFromDiskMigrated()) });
 const quietCompaction = createQuietCompaction({ client: () => openCodeSessionClient(), unreadSince: () => unreadBaseline.get(), onSettled: (sessionID) => messageQueueRuntime.release(sessionID) });
-
 const { guestInstructions, guestAgentContext, sessionLead, sessionKnowledgeRuntime, contextObligatoryRuntime, sessionWarmingRuntime, observeTeam } = createSessionContext({
   hide: (id) => hiddenSessions.add(id),
   dataDir: OPENCHAMBER_DATA_DIR, index: () => sessionIndexRuntime, quiet: quietCompaction, broadcast: broadcastOpenChamberUiEvent,
@@ -1267,7 +1266,6 @@ const dispatchResultsRuntime = createDispatchResultsRuntime({
   dataDir: OPENCHAMBER_DATA_DIR, outbox: machineOutbox, machineLabel: readServerLabel,
   isSessionArchived: (sessionID) => openChamberSessionService.sessionArchive.isArchived(sessionID),
 });
-
 const prWatchRuntime = createPrWatchRuntime({
   buildOpenCodeUrl,
   getOpenCodeAuthHeaders,
@@ -2264,6 +2262,8 @@ async function main(options: WebUiServerOptions = {}) {
     env: process.env,
     executeAction: openChamberControlService.execute,
     assertWorkerAction: openChamberControlService.assertWorkerAction,
+    githubAgent: { assertEnabled: async () => { const settings = await readSettingsFromDiskMigrated(); if (!settings || isExternalOpenCode || ENV_SKIP_OPENCODE_START || isEnterpriseMode() || settings.agentControlToolEnabled === false) throw new Error('Managed GitHub development unavailable'); },
+      readSession: async (sessionID, signal) => parseGithubToolSession(await openCodeSessionClient().session.get({ sessionID }, { signal })), readMessage: async ({sessionId, messageId, signal}) => parseGithubToolMessage(await openCodeSessionClient().session.message.get({ sessionID: sessionId, messageID: messageId }, { signal })), execute: featureRoutesRuntime.executeGithubAgentAction },
     resolveSessionDirectory: openChamberControlService.resolveSessionDirectory, releaseAnswerWaits: openChamberControlService.releaseAnswerWaits,
     projectActions: { readSettings: readSettingsFromDiskMigrated, getTerminalRuntime: () => terminalRuntime,
       projectPathFor: openChamberSessionService.projectPathFor, readProjectSetup: projectConfigRuntime.readProjectSetup },
@@ -2697,7 +2697,7 @@ async function main(options: WebUiServerOptions = {}) {
   });
   registerMcpUpdateTrustGate(app, { resolveOptionalProjectDirectory, openCodeTrust });
   await featureRoutesRuntime.registerRoutes(app, {
-    settingsRuntime, magicPromptRuntime,
+    settingsRuntime, magicPromptRuntime, githubAppUiAuth: bootstrapResult.uiAuthController, githubAppProjectDirectory: async (directory) => { const project = await openChamberSessionService.projectPathFor(directory); return (await listConfiguredProjects()).some(({ path }) => path === project) ? project : null; },
     environmentStore, environmentRuntime,
     listConfiguredProjects,
     messageSearchRuntime,

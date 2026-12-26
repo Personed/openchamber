@@ -23,6 +23,7 @@ import type { useProjectIdentityForm } from './useProjectIdentityForm';
 import type { ProjectSetupState } from './useProjectSetup';
 import { ProjectSetupUnavailable } from './ProjectSettingsBits';
 import { ProjectRepositorySection } from './ProjectRepositorySection';
+import { ProjectGitHubAutonomySection } from './ProjectGitHubAutonomySection';
 
 type ProjectIdentityFormState = ReturnType<typeof useProjectIdentityForm>;
 
@@ -235,7 +236,7 @@ export const ProjectGeneralTab: React.FC<{
 }> = ({ form, projectRef, setupState }) => (
   <>
     <ChatDefaultsSection form={form} />
-    {isVSCodeRuntime() ? null : <ProjectRepositorySection projectRef={projectRef} />}
+    {isVSCodeRuntime() ? null : <><ProjectRepositorySection projectRef={projectRef} /><ProjectGitHubAutonomySection key={projectRef.path} directory={projectRef.path} /></>}
     {isVSCodeRuntime() ? null : <NotesTodosSection projectRef={projectRef} setupState={setupState} />}
     <TeamFileSection projectRef={projectRef} setupState={setupState} />
   </>

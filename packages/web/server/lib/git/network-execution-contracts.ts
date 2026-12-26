@@ -222,6 +222,7 @@ export type RunResult<Output = string> = {
 export type LocalGitOptions = Pick<RunOptions, 'input' | 'maxOutputBytes' | 'rawOutput' | 'onStdout'> & {
   allowedCodes?: (number | null)[];
   disableLfsFilters?: boolean;
+  isolatedConfig?: boolean;
 };
 export type NetworkOperationsOptions = Omit<PlannerOptions, 'resolveRef' | 'resolveSymbolicRef' | 'resolveRemoteFetchMapping'> & {
   resolveRef?: (directory: string, ref: string, options?: PhaseOptions) => Promise<string>;
