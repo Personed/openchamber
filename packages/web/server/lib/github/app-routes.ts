@@ -5,6 +5,7 @@ import { isSecureOrLocalConnection, isLoopbackHostHeader } from '../security/cli
 import { getCurrentRequestOrigin } from '../ui-auth/ui-passkeys.js';
 import type { createUiAuth } from '../ui-auth/ui-auth.js';
 import type { Application, Request, RequestHandler, Response } from '../shared/http-contracts.js';
+import { githubAppModeSchema } from './app-permissions.js';
 import { GitHubAppError } from './app-api.js';
 import { githubAppFlowTtlSeconds, type createGitHubAppSetup, type GitHubAppPrincipal } from './app-setup.js';
 
@@ -16,7 +17,8 @@ const callbackRoot = '/auth/github-app';
 const callbackCookie = 'oc_github_app_callback';
 const setupCookie = 'oc_github_app_setup';
 const callbackQuery = z.object({ state: z.string().regex(/^[A-Za-z0-9_-]{43}$/), code: z.string().max(256).optional(), error: z.string().max(128).optional() });
-const organizationBody = z.object({ organization: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9-]{0,99}$/).optional() }).strict();
+const oauthBody = z.object({ mode: githubAppModeSchema.default('read') }).strict();
+const organizationBody = oauthBody.extend({ organization: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9-]{0,99}$/).optional() });
 const cookieSchema = z.union([z.string().transform((value) => [value]), z.array(z.string())]).catch([]);
 const readCookie = (req: Request, name: string) => {
   const values = z.string().catch('').parse(req.headers.cookie).split(';').map((value) => value.trim()).filter((value) => value.startsWith(`${name}=`));
@@ -102,14 +104,16 @@ export const registerGithubAppRoutes = (app: Application, { setup, authPrincipal
   });
   app.post(`${prefix}/manifest/start`, owner(async (req, res, principal) => {
     const body = organizationBody.safeParse(req.body ?? {});
-    if (!body.success) return res.status(400).json({ code: 'GITHUB_APP_INVALID_REQUEST', error: 'Invalid GitHub organization.' });
-    const { cookie, ...form } = await setup.startManifest(principal, body.data.organization);
+    if (!body.success) return res.status(400).json({ code: 'GITHUB_APP_INVALID_REQUEST', error: 'Invalid GitHub App setup request.' });
+    const { cookie, ...form } = await setup.startManifest(principal, body.data.organization, body.data.mode);
     appendCookie(res, principal.origin, cookie, githubAppFlowTtlSeconds, 'callback');
     appendCookie(res, principal.origin, cookie, githubAppFlowTtlSeconds, 'setup');
     return res.json(form);
   }));
-  app.post(`${prefix}/oauth/start`, owner(async (_req, res, principal) => {
-    const { cookie, ...redirect } = await setup.startOAuth(principal);
+  app.post(`${prefix}/oauth/start`, owner(async (req, res, principal) => {
+    const body = oauthBody.safeParse(req.body ?? {});
+    if (!body.success) return res.status(400).json({ code: 'GITHUB_APP_INVALID_REQUEST', error: 'Invalid GitHub App authorization mode.' });
+    const { cookie, ...redirect } = await setup.startOAuth(principal, body.data.mode);
     appendCookie(res, principal.origin, cookie, githubAppFlowTtlSeconds, 'callback');
     appendCookie(res, principal.origin, cookie, githubAppFlowTtlSeconds, 'setup');
     return res.json(redirect);

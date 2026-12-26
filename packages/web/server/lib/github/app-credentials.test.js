@@ -231,3 +231,18 @@ describe('GitHub App credential store', () => {
     expect(await fs.readdir(dataDir)).toEqual([]);
   });
 });
+
+it('preserves new grant metadata in protected storage while rejecting incomplete development consent', async () => {
+  const { dataDir, env, store } = await fixture();
+  await store.write(credentials());
+  const upgraded = credentials();
+  upgraded.app.mode = 'development';
+  upgraded.authorization.mode = 'development';
+  upgraded.authorization.grantEpoch = 'x'.repeat(43);
+  await store.write(upgraded);
+  expect(await createGitHubAppCredentialStore({ dataDir, env, platform:'linux' }).read()).toEqual(upgraded);
+  const incomplete = credentials();
+  incomplete.authorization.mode = 'development';
+  await expect(store.write(incomplete)).rejects.toMatchObject({code:'GITHUB_APP_STORAGE_UNAVAILABLE'});
+  expect(await store.read()).toEqual(upgraded);
+});

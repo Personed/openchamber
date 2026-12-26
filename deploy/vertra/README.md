@@ -6,7 +6,7 @@ It has 2,048 MB of RAM. Keep `ELECTRON_SKIP_BINARY_DOWNLOAD=1` and the private
 
 ## Publish a build
 
-Merge a tested PR to `main`. The [Vertra workflow](https://github.com/Personed/openchamber/actions/workflows/vertra.yml) builds the web UI, server, CLI and SDK. The version comes from this directory's package.json. The source commit identifies the exact build, so later commits can keep the same version. Run the workflow on `main` to retry. PRs and manual runs on other branches cannot publish.
+Merge a tested PR to `main`. The [Vertra workflow](https://github.com/Personed/openchamber/actions/workflows/vertra.yml) builds the web UI, server, CLI and SDK. The version comes from this directory's package.json. The source commit identifies the exact build, so later commits can keep the same version. Every pull request including a stacked change exercises packaging. For a push or manual run on `main` the release workflow also calls the full review suite on the same commit. The changed-file gate compares against the source recorded on `vertra-live`, including intervening commits from skipped releases. Publishing waits for both the package smoke and those checks. A skipped, failed or cancelled dependency stops promotion. Run the workflow on `main` to retry. PRs and manual runs on other branches cannot publish.
 
 The Linux runner installs the packaged app into a fresh directory before it tests the native OpenCode CLI, a real terminal, authentication and backup recovery. Only the serialized publish job has write access. It checks the running release and skips stale builds. The four files it commits to `vertra-live` are the release manifest, two launch scripts and the tested archive. The Vertra webhook delivers those files together. No Vertra key goes into GitHub.
 
@@ -89,6 +89,61 @@ on Vertra before registering a real App; no secret is provisioned by the
 release workflow. A shared service UID is not isolation from arbitrary host
 processes. Whole-host snapshots can contain both encrypted data and key, and
 project archives can contain private cloned code: keep backups private.
+
+## Managed GitHub development
+
+GitHub App import remains read-only unless the owner explicitly switches the
+App to Development access on GitHub and authorizes the new permissions. An
+existing private App's installation owner must approve permission changes on
+GitHub; the OpenChamber form does not grant remote permissions by itself.
+Development grants request Contents, Pull requests and Issues write, plus
+Checks, Commit statuses, Actions and Metadata read. They do not grant admin,
+secrets, workflow write, release or deployment operations through the managed
+tool. Reauthorizing rotates the local grant epoch, so old project approvals
+need to be renewed. The vault and HTTPS prerequisites above still apply.
+
+In project settings, opt in only for a certified imported repository. Review
+the exact account, repository visibility and default branch shown by the UI.
+The approval is per project; disabling it ends future managed operations
+without deleting the local checkout. Work is restricted to a dedicated
+worktree and a server-generated `openchamber/agent-…` branch. Configure GitHub
+rules so default, production, release and other sensitive refs cannot be
+changed or bypassed by the App or its authorizing account. The managed push
+refuses any active rule on its assigned branch as well as protected branches;
+if broad rules cover the agent namespace, it fails closed instead of bypassing
+them. Do not weaken production protections to make a push succeed.
+
+The `openchamber_github` agent tool provides typed branch preparation, explicit
+file commit, push of the pinned commit to its assigned branch, draft PR and
+agent-owned issue operations, and CI observation for the exact published
+head. The commit action requires a configured local Git identity, a clean
+index and explicit regular or deleted tracked file paths. It refuses workflow
+and common credential filenames, content filters, symlinks and gitlinks. Push
+checks the outgoing history (including reverted sensitive-path changes),
+related history and LFS pointers; it refuses unverifiable protection. This
+is not a general content-based secret scanner. It has no merge, force push, ref delete, workflow dispatch/rerun,
+secrets, tag or deploy operation. The existing OpenCode permission mode is
+unchanged; approvals for unrelated code execution and other tools still
+apply. For scheduled jobs, use an isolated worktree and retain it (`runInWorktree`
+true and `cleanupWorktree` false). A pending CI check can use the existing
+persistent timer wait to return and read the exact head again. App-specific
+PR event wake is not implemented; this is polling rather than a guaranteed
+immediate event-driven resume. Scheduled due times missed while the server
+is down are not automatically replayed.
+
+Important: ordinary branch pushes, PRs or comments can trigger repository
+workflows configured elsewhere. Review those workflows, avoid secrets or
+privileged runners for untrusted agent branches, and require trusted-ref
+approval for deployments. The attestations in project settings record the
+owner's review; they do not independently prove GitHub rules or downstream
+workflow safety. The managed tool mediates its own actions and keeps tokens
+out of agent tool arguments/results and checkout remotes. It is not a sandbox
+for arbitrary same-UID shell processes; a different user or isolated external
+credential broker, no ambient owner credentials and verified GitHub rules are
+required for a hostile-agent security boundary. Before enabling real writes
+on Vertra, verify the protected key/proxy and run a separately authorized
+private disposable-repository pilot, including revoked access and failed-then-
+passing CI, without using a real customer or deployment repository.
 
 ## Restore projects
 

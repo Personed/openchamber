@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { GitHubAppCredentials } from './app-credentials.js';
+import { githubAppPermissionSchema, manifestPermissions, matchesPermissions, profilePermissions, type GitHubAppMode, type GitHubAppProfile } from './app-permissions.js';
 
 type App = GitHubAppCredentials['app'];
 type Authorization = NonNullable<GitHubAppCredentials['authorization']>;
@@ -13,13 +14,14 @@ const loginSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9-]{0,99}$/);
 const slugSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,99}$/);
 const secretSchema = z.string().min(1).max(8192).regex(/^[!-~]+$/);
 const userSchema = z.object({ id: idSchema, login: loginSchema });
-const appSchema = z.object({
-  id: idSchema, slug: slugSchema, client_id: secretSchema, client_secret: secretSchema,
+const registrationSchema = z.object({
+  id: idSchema, slug: slugSchema, client_id: secretSchema,
   owner: userSchema.extend({ type: z.enum(['User', 'Organization']) }),
-  public: z.literal(false).optional(),
-  permissions: z.object({ contents: z.literal('read'), metadata: z.literal('read').optional() }).strict(),
-  events: z.array(z.string()).length(0),
+  public: z.boolean().optional(),
+  permissions: githubAppPermissionSchema,
+  events: z.array(z.string()),
 });
+const appSchema = registrationSchema.extend({ client_secret: secretSchema });
 const tokenSchema = z.object({
   access_token: secretSchema, refresh_token: secretSchema,
   token_type: z.string().refine((value) => value.toLowerCase() === 'bearer'),
@@ -33,7 +35,7 @@ const scopedSchema = z.object({
   user: userSchema,
   installation: z.object({
     account: z.object({ id: idSchema }),
-    permissions: z.object({ contents: z.literal('read'), metadata: z.literal('read').optional() }).strict(),
+    permissions: githubAppPermissionSchema,
     repository_selection: z.enum(['all', 'selected']),
   }),
 });
@@ -55,12 +57,17 @@ export class GitHubAppError extends Error {
 
 const invalidResponse = () => new GitHubAppError('GITHUB_APP_INVALID_RESPONSE', 502, 'GitHub returned an invalid App response.');
 const reauth = () => new GitHubAppError('GITHUB_APP_REAUTH_REQUIRED', 401, 'GitHub App authorization expired or was revoked.');
+const permissionMismatch = () => new GitHubAppError('GITHUB_APP_PERMISSION_MISMATCH', 403, 'Review the GitHub App permissions and approve them on GitHub.');
+export const developmentRequired = () => new GitHubAppError('GITHUB_APP_DEVELOPMENT_REQUIRED', 403, 'Authorize GitHub App development access first.');
+const exactRegistration = (registration: z.infer<typeof registrationSchema>, mode: GitHubAppMode) =>
+  registration.public !== true && registration.events.length === 0
+  && matchesPermissions(registration.permissions, manifestPermissions(mode), mode === 'read');
 
 export const createGitHubAppAPI = ({ fetchImpl = fetch, now = Date.now }: {
   fetchImpl?: typeof fetch;
   now?: () => number;
 } = {}) => {
-  const read = async <T>(url: string, init: RequestInit, schema: z.ZodType<T>): Promise<T> => {
+  const read = async <T>(url: string, init: RequestInit, schema: z.ZodType<T>, permissionScoped = false): Promise<T> => {
     let response: Response;
     try {
       response = await fetchImpl(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(12_000) });
@@ -71,6 +78,7 @@ export const createGitHubAppAPI = ({ fetchImpl = fetch, now = Date.now }: {
       if (response.status === 429 || (response.status === 403 && (response.headers.get('retry-after') || response.headers.get('x-ratelimit-remaining') === '0'))) {
         throw new GitHubAppError('GITHUB_APP_RATE_LIMITED', 429, 'GitHub rate limit reached. Retry later.');
       }
+      if (permissionScoped && [403, 404, 422].includes(response.status)) throw permissionMismatch();
       throw new GitHubAppError('GITHUB_APP_UPSTREAM_REJECTED', response.status === 401 ? 401 : 502, 'GitHub rejected the App request.');
     }
     try {
@@ -87,11 +95,28 @@ export const createGitHubAppAPI = ({ fetchImpl = fetch, now = Date.now }: {
     return headers;
   };
 
-  const convert = async (code: string): Promise<App> => {
+  const verifyPrivate = async (registration: z.infer<typeof registrationSchema>) => {
+    if (registration.public === false) return;
+    if (registration.public === true) throw permissionMismatch();
+    try {
+      const response = await fetchImpl(`${apiOrigin}/apps/${encodeURIComponent(registration.slug)}`, {
+        headers: githubHeaders(), redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(12_000),
+      });
+      const missing = z.object({ message: z.literal('Not Found'), status: z.union([z.literal('404'), z.literal(404)]).optional() });
+      if (response.status === 404 && !response.headers.has('retry-after') && response.headers.get('x-ratelimit-remaining') !== '0'
+        && missing.safeParse(await response.json()).success) return;
+    } catch { throw permissionMismatch(); }
+    throw permissionMismatch();
+  };
+
+  const convert = async (code: string, mode: GitHubAppMode = 'read'): Promise<App> => {
     const payload = await read(`${apiOrigin}/app-manifests/${encodeURIComponent(code)}/conversions`, {
       method: 'POST', headers: githubHeaders(),
     }, appSchema);
-    return { id: payload.id, slug: payload.slug, clientId: payload.client_id, clientSecret: payload.client_secret, owner: payload.owner };
+    if (!exactRegistration(payload, mode)) throw permissionMismatch();
+    if (mode === 'development') await verifyPrivate(payload);
+    const app = { id: payload.id, slug: payload.slug, clientId: payload.client_id, clientSecret: payload.client_secret, owner: payload.owner };
+    return mode === 'development' ? { ...app, mode } : app;
   };
   const issue = async (app: App, fields: Record<string, string>): Promise<Authorization> => {
     const result = await read(tokenUrl, {
@@ -118,9 +143,20 @@ export const createGitHubAppAPI = ({ fetchImpl = fetch, now = Date.now }: {
     if (grant.user.id !== previous.user.id) throw reauth();
     return grant;
   };
-  const scopeRepository = async (app: App, authorization: Authorization, { installationId, targetId, repositoryId, expectedRepository }: {
-    installationId: number; targetId: number; repositoryId: number; expectedRepository: { owner: string; name: string };
+  const verifyRegistration = async (app: App, authorization: Authorization, mode: GitHubAppMode) => {
+    const result = await read(`${apiOrigin}/apps/${encodeURIComponent(app.slug)}`, {
+      headers: githubHeaders(authorization.accessToken),
+    }, registrationSchema);
+    if (!exactRegistration(result, mode) || result.id !== app.id
+      || result.slug !== app.slug || result.client_id !== app.clientId || result.owner.id !== app.owner.id
+      || result.owner.type !== app.owner.type) throw permissionMismatch();
+    await verifyPrivate(result);
+  };
+  const scopeRepository = async (app: App, authorization: Authorization, { installationId, targetId, repositoryId, expectedRepository, profile = 'clone' }: {
+    installationId: number; targetId: number; repositoryId: number; expectedRepository: { owner: string; name: string }; profile?: GitHubAppProfile;
   }) => {
+    if (profile !== 'clone' && (app.mode !== 'development' || authorization.mode !== 'development' || !authorization.grantEpoch)) throw developmentRequired();
+    const permissions = profilePermissions(profile);
     if (app.owner.id !== targetId || !idSchema.safeParse(installationId).success || !idSchema.safeParse(repositoryId).success) {
       throw new GitHubAppError('GITHUB_APP_REPOSITORY_UNAVAILABLE', 403, 'The repository is outside the connected App.');
     }
@@ -129,10 +165,11 @@ export const createGitHubAppAPI = ({ fetchImpl = fetch, now = Date.now }: {
       headers: { ...githubHeaders(), 'Content-Type': 'application/json',
         Authorization: `Basic ${Buffer.from(`${app.clientId}:${app.clientSecret}`).toString('base64')}` },
       body: JSON.stringify({ access_token: authorization.accessToken, target_id: targetId,
-        repository_ids: [repositoryId], permissions: { contents: 'read', metadata: 'read' } }),
-    }, scopedSchema);
+        repository_ids: [repositoryId], permissions }),
+    }, scopedSchema, profile !== 'clone');
     if (result.app.client_id !== app.clientId || result.user.id !== authorization.user.id || result.installation.account.id !== targetId
       || !Number.isFinite(Date.parse(result.expires_at)) || Date.parse(result.expires_at) <= now()) throw invalidResponse();
+    if (!matchesPermissions(result.installation.permissions, permissions, profile === 'clone')) throw permissionMismatch();
     const scopedRepos = await read(`${apiOrigin}/user/installations/${installationId}/repositories?per_page=100`, {
       headers: githubHeaders(result.token),
     }, repositoryListSchema);
@@ -144,5 +181,5 @@ export const createGitHubAppAPI = ({ fetchImpl = fetch, now = Date.now }: {
     }
     return result.token;
   };
-  return { convert, exchange, refresh, scopeRepository };
+  return { convert, exchange, refresh, scopeRepository, verifyRegistration };
 };

@@ -126,6 +126,19 @@ const verifyMarker = async (directory: string, repositoryId: number, remoteUrl: 
   } catch { throw failure('GITHUB_APP_IMPORT_CONFLICT'); }
 };
 
+export const verifyGithubAppImportedCheckout = async ({ homeDirectory, directory, repositoryId, remoteUrl, gitBinary = 'git' }: {
+  homeDirectory: string; directory: string; repositoryId: number; remoteUrl: string; gitBinary?: string;
+}) => {
+  let expected = await fs.realpath(homeDirectory);
+  for (const part of ['OpenChamberProjects', 'github', `repo-${repositoryId}`, 'checkout']) {
+    expected = path.join(expected, part);
+    if (!(await readEntry(expected))?.isDirectory()) throw failure('GITHUB_APP_IMPORT_CONFLICT');
+  }
+  if (directory !== expected || await fs.realpath(directory) !== directory) throw failure('GITHUB_APP_IMPORT_CONFLICT');
+  if (await verifyMarker(directory, repositoryId, remoteUrl)) throw failure('GITHUB_APP_IMPORT_CONFLICT');
+  await verifyExistingCheckout(directory, remoteUrl, gitBinary);
+};
+
 type ImportResult = { path: string; setupRequired?: true };
 type ImportDependencies = Pick<GithubAppCatalog, 'resolveAuthorizedRepository' | 'authorizeRepository'> & {
   homeDirectory: string;

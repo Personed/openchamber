@@ -20,9 +20,9 @@ const response = (itemsKey, items, total = items.length, link) => Response.json(
   headers: link ? { link } : undefined,
 });
 const next = (path, page) => `<${api}${path}?per_page=100&page=${page}>; rel="next"`;
-const fixtures = ({ respond, getAccessToken = async () => token, getCatalogOwnerId = async () => 511, getRepositoryAccessToken = async () => scoped, invalidateAccessToken, requireOwner = (_req, _res, next) => next() } = {}) => {
+const fixtures = ({ respond, getAccessToken = async () => token, getCatalogOwnerId = async () => 511, getRepositoryAccessToken = async () => scoped, getAgentGrantIdentity, invalidateAccessToken, requireOwner = (_req, _res, next) => next() } = {}) => {
   const calls = [];
-  const catalog = createGithubAppCatalog({ getAccessToken, getCatalogOwnerId, getRepositoryAccessToken, invalidateAccessToken }, {
+  const catalog = createGithubAppCatalog({ getAccessToken, getCatalogOwnerId, getRepositoryAccessToken, getAgentGrantIdentity, invalidateAccessToken }, {
     fetchImpl: async (url, options) => {
       const endpoint = new URL(String(url));
       expect(endpoint.origin).toBe(api);
@@ -247,5 +247,32 @@ describe('GitHub App repository catalog', () => {
     } });
     const failed = await request(app).get(`${base}/installations/11/repositories`).expect(409);
     expect(failed.text).not.toContain('private-code');
+  });
+});
+
+
+describe('Development repository authorization', () => {
+  const identity = { appId:123, userId:456, grantEpoch:'a'.repeat(43), mode:'development' };
+  it.each(['contents-read','contents-write','pull-read','pull-write','issue-read','issue-write','ci-read'])('binds the %s scope to the exact development grant', async profile => {
+    const mint = vi.fn(async () => scoped);
+    const { catalog } = fixtures({ respond: normal, getRepositoryAccessToken:mint, getAgentGrantIdentity:async()=>identity });
+    expect(await catalog.authorizeRepository(11,33,profile)).toMatchObject({repository:{id:33,fullName:'acme/private-code'},accessToken:scoped,identity});
+    expect(mint).toHaveBeenCalledExactlyOnceWith(11,511,33,token,{owner:'acme',name:'private-code'},profile);
+  });
+  it('denies a read-only grant and archived repositories before minting an agent token', async () => {
+    const mint = vi.fn(async()=>scoped);
+    const { catalog } = fixtures({ respond:normal,getRepositoryAccessToken:mint,getAgentGrantIdentity:async()=>({...identity,mode:'read'}) });
+    await expect(catalog.authorizeRepository(11,33,'contents-write')).rejects.toMatchObject({ code:'GITHUB_APP_DEVELOPMENT_REQUIRED' });
+    const archived = fixtures({ respond:url=>url.pathname===installationPath?list([installation(11,'acme')]):repos([repository(33,'acme','private-code',{archived:true})]), getRepositoryAccessToken:mint,getAgentGrantIdentity:async()=>identity });
+    await expect(archived.catalog.authorizeRepository(11,33,'contents-write')).rejects.toMatchObject({ code:'GITHUB_APP_REPOSITORY_UNAVAILABLE' });
+    expect(mint).not.toHaveBeenCalled();
+  });
+  it('discards a minted token when a renewed explicit consent rotates the grant epoch even if the catalog token string is unchanged', async () => {
+    let current = identity;
+    const { catalog } = fixtures({ respond:normal, getAgentGrantIdentity:async()=>current, getRepositoryAccessToken:async()=>{
+      current={...identity,grantEpoch:'b'.repeat(43)};
+      return scoped;
+    } });
+    await expect(catalog.authorizeRepository(11,33,'pull-write')).rejects.toMatchObject({code:'GITHUB_APP_AUTHORIZATION_CHANGED'});
   });
 });

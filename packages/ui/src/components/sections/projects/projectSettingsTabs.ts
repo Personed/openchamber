@@ -15,6 +15,7 @@ const SEARCH_TARGET_TABS = new Map<string, ProjectSettingsTab>([
   ['projects.default-model', 'general'],
   ['projects.default-thinking', 'general'],
   ['projects.notes-todos.repository', 'general'],
+  ['projects.github-autonomy', 'general'],
   ['projects.shared', 'general'],
   ['projects.shared.plansDir', 'general'],
   ['projects.actions', 'actions'],

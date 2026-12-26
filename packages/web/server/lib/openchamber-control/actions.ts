@@ -1,4 +1,5 @@
 import { squadActions } from '../pools/actions.js';
+import { GITHUB_AGENT_ACTIONS, GITHUB_AGENT_ACTION_DEFINITIONS, GITHUB_AGENT_TOOL } from '../agent-tool/github-tool.js';
 
 export const OPENCHAMBER_CONTROL_ACTION_DEFINITIONS = Object.freeze([
   { action: 'watch.start', title: 'Watch reports or usage', description: 'For this session’s dispatch reports, set childIds for a group or omit for all. Specific beats general, newest match wins. Reuse watchId to replace. Decisions, failures, cancellations and escalations bypass deferral. Mode immediate delivers each result, batch groups them every minutes. A lead starts with batch every 20 minutes over all its sessions. Waiting notes are only in watch.read. Mode quota watches providerId and window from usage.read for a drop to remainingPercent or a reset, without switching models.' },
@@ -295,6 +296,7 @@ export const OPENCHAMBER_REPORT_ACTIONS = Object.freeze(
 
 export const ACTIONS_BY_TOOL: Readonly<Record<string, readonly string[]>> = Object.freeze({
   openchamber: OPENCHAMBER_AGENT_TOOL_ACTIONS,
+  [GITHUB_AGENT_TOOL]: GITHUB_AGENT_ACTIONS,
   openchamber_schedule: OPENCHAMBER_SCHEDULE_ACTIONS,
   openchamber_web: OPENCHAMBER_WEB_ACTIONS,
   openchamber_memory: OPENCHAMBER_MEMORY_ACTIONS,
@@ -313,6 +315,7 @@ export const ACTIONS_BY_TOOL: Readonly<Record<string, readonly string[]>> = Obje
 
 export const AGENT_TOOL_ACTION_TITLES: Readonly<Record<string, string>> = Object.freeze(Object.fromEntries([
   ...OPENCHAMBER_AGENT_TOOL_ACTION_DEFINITIONS,
+  ...GITHUB_AGENT_ACTION_DEFINITIONS,
   ...OPENCHAMBER_SCHEDULE_ACTION_DEFINITIONS,
   ...OPENCHAMBER_WEB_ACTION_DEFINITIONS,
   ...OPENCHAMBER_MEMORY_ACTION_DEFINITIONS,
@@ -364,6 +367,7 @@ export const OPENCHAMBER_USER_ACTIONS = Object.freeze(['lead.handover', 'lead.an
 
 export const OPENCHAMBER_ALL_ACTIONS = Object.freeze([
   ...OPENCHAMBER_USER_ACTIONS,
+  ...GITHUB_AGENT_ACTIONS,
   ...OPENCHAMBER_CONTROL_ACTIONS,
   ...OPENCHAMBER_WEB_ACTIONS,
   ...OPENCHAMBER_MEMORY_ACTIONS,

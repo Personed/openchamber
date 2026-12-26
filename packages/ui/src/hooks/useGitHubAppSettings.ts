@@ -11,18 +11,20 @@ import {
   prepareGitHubAppOAuth,
   readGitHubAppSettings,
   type GitHubAppSettingsStatus,
+  type GitHubAppMode,
 } from '@/lib/github-app-settings';
 
 type PreparedSetup =
   | { kind: 'manifest'; action: string; manifest: string }
   | { kind: 'oauth'; url: string };
 
-type SetupError = 'failed' | 'unsupported';
+type SetupError = 'failed' | 'unsupported' | 'permissions';
 
 export const useGitHubAppSettings = () => {
   const [status, setStatus] = React.useState<GitHubAppSettingsStatus | null>(null);
   const [prepared, setPrepared] = React.useState<PreparedSetup | null>(null);
   const [organization, setOrganization] = React.useState('');
+  const [manifestMode, setManifestMode] = React.useState<GitHubAppMode>('read');
   const [error, setError] = React.useState<SetupError | null>(null);
   const [busy, setBusy] = React.useState(false);
   const activeRequest = React.useRef<AbortController | null>(null);
@@ -39,7 +41,7 @@ export const useGitHubAppSettings = () => {
     try {
       await action(controller.signal, isCurrent);
     } catch (failure) {
-      if (isCurrent()) setError(failure instanceof GitHubAppRequestError && [404, 501].includes(failure.status) ? 'unsupported' : 'failed');
+      if (isCurrent()) setError(failure instanceof GitHubAppRequestError && failure.code === 'GITHUB_APP_PERMISSION_MISMATCH' ? 'permissions' : failure instanceof GitHubAppRequestError && [404, 501].includes(failure.status) ? 'unsupported' : 'failed');
     } finally {
       if (isCurrent()) setBusy(false);
       if (activeRequest.current === controller) activeRequest.current = null;
@@ -67,6 +69,7 @@ export const useGitHubAppSettings = () => {
       setError(null);
       setBusy(false);
       setOrganization('');
+      setManifestMode('read');
     };
     const unsubscribeWillChange = subscribeRuntimeEndpointWillChange(reset);
     const unsubscribeChanged = subscribeRuntimeEndpointChanged(() => { void refresh(); });
@@ -84,10 +87,10 @@ export const useGitHubAppSettings = () => {
     return afterDelay(2500, () => { void refresh(); });
   }, [status, browserSetup, busy, error, refresh]);
 
-  const start = (kind: PreparedSetup['kind']) => run(async (signal, isCurrent) => {
+  const start = (kind: PreparedSetup['kind'], mode: GitHubAppMode = 'read') => run(async (signal, isCurrent) => {
     const next = kind === 'manifest'
-      ? { kind, ...await prepareGitHubAppManifest(organization.trim(), signal, isCurrent) }
-      : { kind, ...await prepareGitHubAppOAuth(signal, isCurrent) };
+      ? { kind, ...await prepareGitHubAppManifest(organization.trim(), mode, signal, isCurrent) }
+      : { kind, ...await prepareGitHubAppOAuth(mode, signal, isCurrent) };
     if (!isCurrent()) return;
     setPrepared(next);
     setStatus((previous) => previous ? { ...previous, pending: { kind, phase: 'waiting' } } : previous);
@@ -98,10 +101,11 @@ export const useGitHubAppSettings = () => {
     if (!current()) return;
     setStatus(next);
     setPrepared(null);
+    setManifestMode('read');
   });
 
   return {
-    status, prepared, organization, setOrganization, error, busy,
+    status, prepared, organization, setOrganization, manifestMode, setManifestMode, error, busy,
     canSetup: status?.setupAvailable && browserSetup && !error,
     start, refresh, disconnect,
   };

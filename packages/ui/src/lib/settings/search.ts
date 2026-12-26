@@ -1307,7 +1307,7 @@ function sourceControlSearchItems(providers: readonly SourceControlProviderDescr
       ...CHANGE_REQUEST_SEARCH_NOUNS[term],
       'account', 'token',
       ...(descriptor.auth.cliName ? [descriptor.auth.cliName] : []),
-      ...(descriptor.id === 'github' && descriptor.instances.legacyFlow?.kind === 'github-com-device' ? ['app', 'installation', 'repositories', 'import project'] : []),
+      ...(descriptor.id === 'github' && descriptor.instances.legacyFlow?.kind === 'github-com-device' ? ['app', 'installation', 'repositories', 'import project', 'development authorization', 'managed operations'] : []),
     ];
     return [
       {

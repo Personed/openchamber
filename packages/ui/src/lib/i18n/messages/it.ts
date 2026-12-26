@@ -93,6 +93,7 @@ import { diffFindI18n } from './diff-find.i18n';
 import { diffReviewedI18n } from './diff-reviewed.i18n';
 import { gitRepositoriesI18n } from './git-repositories.i18n';
 import { githubAppSettingsI18n } from './github-app-settings.i18n';
+import { githubAutonomyI18n } from './github-autonomy.i18n';
 import { githubProjectImportI18n } from './github-project-import.i18n';
 import { contextWindowI18n } from './context-window.i18n';
 import { usageHistoryI18n } from './usage-history.i18n';
@@ -340,6 +341,7 @@ export const dict = {
   ...diffReviewedI18n['it'],
   ...gitRepositoriesI18n['it'],
   ...githubAppSettingsI18n['it'],
+  ...githubAutonomyI18n['it'],
   ...githubProjectImportI18n['it'],
   ...contextWindowI18n['it'],
   ...usageHistoryI18n['it'],

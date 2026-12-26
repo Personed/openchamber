@@ -885,7 +885,16 @@ Invariants:
   their forms and any late response. Native clients may read generic status but
   direct the owner to the browser for setup. Disconnect removes saved local App
   credentials and leaves existing project folders and the GitHub installation
-  untouched. A protected persistent credential store is required.
+  untouched. A protected persistent credential store is required. Read-only is
+  the default App authorization. Development requires a separate deliberate
+  mode choice and the server's returned authorization status; App registration
+  or account connection alone cannot imply write permission. The GitHub App
+  and installation permission changes are handled on GitHub, not by a local
+  toggle. Projects → General separately gates managed operations on the exact
+  selected installation, repo, visibility, default branch, owner attestations
+  and current policy revision. A stored approval is not proof of live provider
+  protection. It can be revoked even when the App account is disconnected.
+  Native clients direct the owner to a direct browser; VS Code omits the setting.
 - A descriptor that names a settings field kind this version cannot draw shows
   an "update OpenChamber" line instead of the instance setup.
 - Settings search anchors: the card is `integrations.source-control.<id>`, its

@@ -35,6 +35,21 @@ the user can want independently:
   The owner machine stores and runs the task. A paired hub must use the
   authenticated agent route; the destination checks its tool setting and
   project trust before calling its scheduler.
+- `openchamber_github` — managed GitHub App task branches, explicit-path
+  commits, non-forced push, draft PRs, own issues and exact-pushed-HEAD CI.
+  The agent-control setting and explicit owner-selected project policy are
+  required. This is a direct tool, not Code Mode: the callback verifies the
+  matching running tool part and arguments in the actual OpenCode session.
+  The service derives the directory from that session, rejects hub/browser
+  control calls and checks the worker gate before dispatch. No tokens enter
+  the tool response, and uncertain writes must not be resent as new actions.
+  Tool and project grants protect cooperative trusted-owner agents; a process
+  running as the same OS user is not a sandbox. Use enforced GitHub protection
+  and isolated credentials/workers where hostile code must be contained.
+  The existing durable `wait.start` timer can resume an idle session to read
+  CI again; the legacy PR watcher is not an App-authorized CI reader. Schedule
+  this work in an isolated worktree with cleanup disabled until the owner acts;
+  the scheduler otherwise may remove a worktree when its turn goes idle.
 - `openchamber_web` — looking at and interacting with the page in OpenChamber's
   browser panel. Enabled while `agentWebToolEnabled` is not `false`.
 - `openchamber_notify` — `notify.send`, a notification to the user through
