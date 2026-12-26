@@ -1,6 +1,8 @@
 export const githubProjectImportI18n = {
   "en": {
     'githubProjectImport.title': "From GitHub",
+    'githubProjectImport.source.label': "Clone source",
+    'githubProjectImport.source.url': "Repository URL",
     'githubProjectImport.refresh': "Refresh",
     'githubProjectImport.searchLoaded': "Search loaded repositories",
     'githubProjectImport.error.access': "GitHub access changed. Check the installation and reconnect.",
@@ -23,6 +25,8 @@ export const githubProjectImportI18n = {
   },
   "de": {
     'githubProjectImport.title': "Von GitHub",
+    'githubProjectImport.source.label': "Klonquelle",
+    'githubProjectImport.source.url': "Repository-URL",
     'githubProjectImport.refresh': "Aktualisieren",
     'githubProjectImport.searchLoaded': "Geladene Repositorys durchsuchen",
     'githubProjectImport.error.access': "Der GitHub-Zugriff hat sich geändert. Installation prüfen und neu verbinden.",
@@ -45,6 +49,8 @@ export const githubProjectImportI18n = {
   },
   "fr": {
     'githubProjectImport.title': "Depuis GitHub",
+    'githubProjectImport.source.label': "Source du clone",
+    'githubProjectImport.source.url': "URL du dépôt",
     'githubProjectImport.refresh': "Actualiser",
     'githubProjectImport.searchLoaded': "Rechercher parmi les dépôts chargés",
     'githubProjectImport.error.access': "L’accès à GitHub a changé. Vérifiez l’installation et reconnectez-vous.",
@@ -67,6 +73,8 @@ export const githubProjectImportI18n = {
   },
   "nl": {
     'githubProjectImport.title': "Van GitHub",
+    'githubProjectImport.source.label': "Kloonbron",
+    'githubProjectImport.source.url': "Repository-URL",
     'githubProjectImport.refresh': "Vernieuwen",
     'githubProjectImport.searchLoaded': "Geladen repository’s doorzoeken",
     'githubProjectImport.error.access': "GitHub-toegang is gewijzigd. Controleer de installatie en verbind opnieuw.",
@@ -89,6 +97,8 @@ export const githubProjectImportI18n = {
   },
   "zh-CN": {
     'githubProjectImport.title': "从 GitHub",
+    'githubProjectImport.source.label': "克隆来源",
+    'githubProjectImport.source.url': "仓库 URL",
     'githubProjectImport.refresh': "刷新",
     'githubProjectImport.searchLoaded': "搜索已加载的仓库",
     'githubProjectImport.error.access': "GitHub 访问权限已变更。检查安装并重新连接。",
@@ -111,6 +121,8 @@ export const githubProjectImportI18n = {
   },
   "zh-TW": {
     'githubProjectImport.title': "從 GitHub",
+    'githubProjectImport.source.label': "複製來源",
+    'githubProjectImport.source.url': "儲存庫 URL",
     'githubProjectImport.refresh': "重新整理",
     'githubProjectImport.searchLoaded': "搜尋已載入的儲存庫",
     'githubProjectImport.error.access': "GitHub 存取權限已變更。檢查安裝並重新連線。",
@@ -133,6 +145,8 @@ export const githubProjectImportI18n = {
   },
   "uk": {
     'githubProjectImport.title': "З GitHub",
+    'githubProjectImport.source.label': "Джерело клонування",
+    'githubProjectImport.source.url': "URL репозиторію",
     'githubProjectImport.refresh': "Оновити",
     'githubProjectImport.searchLoaded': "Шукати серед завантажених репозиторіїв",
     'githubProjectImport.error.access': "Доступ до GitHub змінився. Перевірте інсталяцію та підключіться знову.",
@@ -155,6 +169,8 @@ export const githubProjectImportI18n = {
   },
   "es": {
     'githubProjectImport.title': "Desde GitHub",
+    'githubProjectImport.source.label': "Origen del clon",
+    'githubProjectImport.source.url': "URL del repositorio",
     'githubProjectImport.refresh': "Actualizar",
     'githubProjectImport.searchLoaded': "Buscar en los repositorios cargados",
     'githubProjectImport.error.access': "El acceso a GitHub ha cambiado. Revisa la instalación y vuelve a conectar.",
@@ -177,6 +193,8 @@ export const githubProjectImportI18n = {
   },
   "pt-BR": {
     'githubProjectImport.title': "Do GitHub",
+    'githubProjectImport.source.label': "Origem do clone",
+    'githubProjectImport.source.url': "URL do repositório",
     'githubProjectImport.refresh': "Atualizar",
     'githubProjectImport.searchLoaded': "Buscar nos repositórios carregados",
     'githubProjectImport.error.access': "O acesso ao GitHub mudou. Verifique a instalação e conecte novamente.",
@@ -199,6 +217,8 @@ export const githubProjectImportI18n = {
   },
   "ko": {
     'githubProjectImport.title': "GitHub에서",
+    'githubProjectImport.source.label': "복제 소스",
+    'githubProjectImport.source.url': "저장소 URL",
     'githubProjectImport.refresh': "새로 고침",
     'githubProjectImport.searchLoaded': "불러온 저장소 검색",
     'githubProjectImport.error.access': "GitHub 접근 권한이 변경되었습니다. 설치를 확인하고 다시 연결하세요.",
@@ -221,6 +241,8 @@ export const githubProjectImportI18n = {
   },
   "pl": {
     'githubProjectImport.title': "Z GitHuba",
+    'githubProjectImport.source.label': "Źródło klonowania",
+    'githubProjectImport.source.url': "URL repozytorium",
     'githubProjectImport.refresh': "Odśwież",
     'githubProjectImport.searchLoaded': "Szukaj w załadowanych repozytoriach",
     'githubProjectImport.error.access': "Dostęp do GitHuba się zmienił. Sprawdź instalację i połącz się ponownie.",
@@ -243,6 +265,8 @@ export const githubProjectImportI18n = {
   },
   "ja": {
     'githubProjectImport.title': "GitHub から",
+    'githubProjectImport.source.label': "クローン元",
+    'githubProjectImport.source.url': "リポジトリ URL",
     'githubProjectImport.refresh': "更新",
     'githubProjectImport.searchLoaded': "読み込んだリポジトリを検索",
     'githubProjectImport.error.access': "GitHub のアクセス権が変更されました。インストールを確認して再接続してください。",
@@ -265,6 +289,8 @@ export const githubProjectImportI18n = {
   },
   "tr": {
     'githubProjectImport.title': "GitHub’dan",
+    'githubProjectImport.source.label': "Klon kaynağı",
+    'githubProjectImport.source.url': "Depo URL'si",
     'githubProjectImport.refresh': "Yenile",
     'githubProjectImport.searchLoaded': "Yüklenen depolarda ara",
     'githubProjectImport.error.access': "GitHub erişimi değişti. Kurulumu kontrol edip yeniden bağlanın.",
@@ -287,6 +313,8 @@ export const githubProjectImportI18n = {
   },
   "ar": {
     'githubProjectImport.title': "من GitHub",
+    'githubProjectImport.source.label': "مصدر الاستنساخ",
+    'githubProjectImport.source.url': "URL المستودع",
     'githubProjectImport.refresh': "تحديث",
     'githubProjectImport.searchLoaded': "البحث في المستودعات المحمّلة",
     'githubProjectImport.error.access': "تغير الوصول إلى GitHub. تحقّق من التثبيت وأعد الاتصال.",
@@ -309,6 +337,8 @@ export const githubProjectImportI18n = {
   },
   "he": {
     'githubProjectImport.title': "מ-GitHub",
+    'githubProjectImport.source.label': "מקור השכפול",
+    'githubProjectImport.source.url': "כתובת URL של המאגר",
     'githubProjectImport.refresh': "רענון",
     'githubProjectImport.searchLoaded': "חיפוש במאגרים שנטענו",
     'githubProjectImport.error.access': "הגישה ל-GitHub השתנתה. יש לבדוק את ההתקנה ולהתחבר מחדש.",
@@ -331,6 +361,8 @@ export const githubProjectImportI18n = {
   },
   "it": {
     'githubProjectImport.title': "Da GitHub",
+    'githubProjectImport.source.label': "Origine del clone",
+    'githubProjectImport.source.url': "URL del repository",
     'githubProjectImport.refresh': "Aggiorna",
     'githubProjectImport.searchLoaded': "Cerca nei repository caricati",
     'githubProjectImport.error.access': "L’accesso a GitHub è cambiato. Controlla l’installazione e riconnettiti.",
@@ -353,6 +385,8 @@ export const githubProjectImportI18n = {
   },
   "gl": {
     'githubProjectImport.title': "Desde GitHub",
+    'githubProjectImport.source.label': "Orixe do clon",
+    'githubProjectImport.source.url': "URL do repositorio",
     'githubProjectImport.refresh': "Actualizar",
     'githubProjectImport.searchLoaded': "Buscar nos repositorios cargados",
     'githubProjectImport.error.access': "O acceso a GitHub cambiou. Comproba a instalación e volve conectar.",

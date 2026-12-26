@@ -597,6 +597,34 @@
           ]
         }
       ]
+    },
+    {
+      "id":"add-project",
+      "name":"Adding a project",
+      "sources":["packages/ui/src/components/session/DirectoryExplorerDialog.tsx","packages/ui/src/components/session/project-import/CloneSourceSwitch.tsx","packages/ui/src/components/session/project-import/ProjectSourceNavigation.tsx","packages/ui/src/components/session/project-import/GitHubProjectImport.tsx"],
+      "what":"The Add project dialog offers one Clone repository place. Without a connected GitHub App it goes straight to cloning from a repository URL; with one connected, the same place opens on the GitHub App's repositories and switches to the URL field.",
+      "reach":"The plus at the sidebar's project list (Add project).",
+      "proof":"Only one Clone repository place is listed and no separate From GitHub place; choosing it shows the URL field and accepts a repository URL.",
+      "scenarios":[
+        {
+          "id":"clone-place",
+          "kind":"path",
+          "title":"Add project has one Clone repository place whose URL source opens in place",
+          "steps":[
+            {"do":"open"},
+            {"do":"click","on":"sidebar.addProject"},
+            {"do":"see","on":"dialog"},
+            {"do":"see","on":"dialog.button","text":"Clone repository","exact":true,"count":1},
+            {"do":"gone","on":"dialog.button","text":"From GitHub","exact":true},
+            {"do":"click","on":"dialog.button","text":"Clone repository","exact":true},
+            {"do":"see","on":"addProject.cloneUrl"},
+            {"do":"see","on":"dialog.button","text":"Clone & add","exact":true},
+            {"do":"click","on":"addProject.cloneUrl"},
+            {"do":"type","text":"https://github.com/openchamber/openchamber.git"},
+            {"do":"field","on":"addProject.cloneUrl","equals":"https://github.com/openchamber/openchamber.git"}
+          ]
+        }
+      ]
     }
   ]
 }
