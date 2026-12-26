@@ -16,13 +16,29 @@ import { createWatchRuntime } from '../watch/runtime.js';
 const temporaryDirectories = [];
 const runtimes = [];
 
+const removeTemporaryDirectory = async (directory) => {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await fs.rm(directory, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if (error?.code !== 'ENOTEMPTY' || attempt >= 20) throw error;
+      vi.useRealTimers();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
+};
+
 afterEach(async () => {
-  // Stop first and drain writes, so no timer or write outlives its directory.
-  const stopping = runtimes.splice(0);
-  for (const runtime of stopping) runtime.stop();
-  await Promise.all(stopping.map((runtime) => runtime.flush()));
-  await Promise.all(temporaryDirectories.splice(0).map((directory) => fs.rm(directory, { recursive: true, force: true })));
-  vi.useRealTimers();
+  try {
+    // Stop first and drain writes, so no timer or write outlives its directory.
+    const stopping = runtimes.splice(0);
+    for (const runtime of stopping) runtime.stop();
+    await Promise.all(stopping.map((runtime) => runtime.flush()));
+    await Promise.all(temporaryDirectories.splice(0).map(removeTemporaryDirectory));
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 const makeDataDir = async () => {
