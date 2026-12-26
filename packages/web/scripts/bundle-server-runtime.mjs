@@ -2,13 +2,10 @@ import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseAst, transformWithEsbuild } from 'vite';
+import { RUNTIME, BUNDLED_RUNTIME, generatedChunk } from './server-runtime-files.mjs';
 
-export const RUNTIME = 'runtime.js';
-export const BUNDLED_RUNTIME = 'bundle.js';
-export const generatedChunk = /^bundle-[a-z0-9]+\.js(?:\.map)?$/i;
-
-let viteModule;
-const loadVite = () => (viteModule ??= import('vite'));
+export { RUNTIME, BUNDLED_RUNTIME, generatedChunk } from './server-runtime-files.mjs';
 
 const remapping = createRequire(createRequire(import.meta.url).resolve('@babel/core'))('@jridgewell/remapping');
 const WEB_SERVER_PREFIX = '@openchamber/web/server/';
@@ -25,9 +22,8 @@ function* syntaxNodes(node) {
   }
 }
 
-async function preserveModuleUrl(source, relative) {
+function preserveModuleUrl(source, relative) {
   if (!source.includes('import.meta')) return source;
-  const { parseAst } = await loadVite();
   const references = [...syntaxNodes(parseAst(source))].filter((node) =>
     node.type === 'MemberExpression' && !node.computed && node.property.name === 'url'
     && node.object.type === 'MetaProperty' && node.object.meta.name === 'import');
@@ -39,7 +35,6 @@ async function preserveModuleUrl(source, relative) {
 }
 
 async function findExternalModules(serverRoot, hostSources) {
-  const { parseAst } = await loadVite();
   const scanner = new Bun.Transpiler({ loader: 'js' });
   const external = new Set();
   const preserve = async (file) => {
@@ -91,7 +86,6 @@ async function traceToSources(map, serverRoot) {
 }
 
 export async function bundleServerRuntime(requestedRoot, hostSources = []) {
-  const { parseAst, transformWithEsbuild } = await loadVite();
   const serverRoot = await fs.realpath(requestedRoot);
   const entry = path.join(serverRoot, 'index.js');
   const entrySource = await fs.readFile(entry, 'utf8');
@@ -124,7 +118,7 @@ export async function bundleServerRuntime(requestedRoot, hostSources = []) {
         });
         builder.onLoad({ filter: /\.js$/ }, async ({ path: file }) => {
           const source = await fs.readFile(file, 'utf8');
-          return { contents: await preserveModuleUrl(source, path.relative(serverRoot, file)), loader: 'js' };
+          return { contents: preserveModuleUrl(source, path.relative(serverRoot, file)), loader: 'js' };
         });
       },
     }],

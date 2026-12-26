@@ -1,4 +1,4 @@
-import { BUNDLED_RUNTIME, RUNTIME, generatedChunk } from '../../web/scripts/bundle-server-runtime.mjs';
+import { BUNDLED_RUNTIME, RUNTIME, generatedChunk } from '../../web/scripts/server-runtime-files.mjs';
 
 const RUNTIME_IMPORT = /(["'])\.\/(?:runtime|bundle)\.js\1/g;
 

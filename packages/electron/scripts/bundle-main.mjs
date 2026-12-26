@@ -67,7 +67,7 @@ const webServer = path.resolve(root, '../web/build/server');
 const sdkDist = path.resolve(root, '../sdk/dist');
 const server = await serverBuildHash({
   roots: [webServer, sdkDist, path.join(root, 'resources', 'opencode-server')],
-  files: [path.resolve(root, '../../bun.lock'), path.resolve(root, '../web/scripts/bundle-server-runtime.mjs')],
+  files: [path.resolve(root, '../../bun.lock'), path.resolve(root, '../web/scripts/bundle-server-runtime.mjs'), path.resolve(root, '../web/scripts/server-runtime-files.mjs')],
   view: (relative, content, hashedRoot) => (hashedRoot === webServer ? unbundledServerView(relative, content) : content),
 });
 
