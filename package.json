@@ -2,6 +2,6 @@
   "name": "openchamber-release",
   "private": true,
   "version": "2.13.1",
-  "revision": "f84c369991108d65e13f67f744dc390692097017",
-  "archiveSha256": "7ec358c49699dd1a9721ea4275296494628bd220787679c6d9bdf4e442b05dfe"
+  "revision": "31e29763d2f202aa39dd949011c5bbf39c184d81",
+  "archiveSha256": "d59271c4a4e14233ab69828828578ba70a732f160c2f61575206198d87243f5a"
 }
