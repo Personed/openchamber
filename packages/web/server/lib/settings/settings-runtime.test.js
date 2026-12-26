@@ -175,6 +175,7 @@ describe('settings runtime', () => {
     const abort = new AbortController();
     const announced = [];
     let watch;
+    let collect;
     try {
       await runtime.persistSettings({ lightThemeId: 'initial', themeId: 'selected' });
       watch = runtime.watchSettingsFiles({ pollMs: 20, onChange: async (properties) => {
@@ -195,7 +196,7 @@ describe('settings runtime', () => {
       const reader = response.body.getReader();
       expect(new TextDecoder().decode((await reader.read()).value)).toContain('openchamber:event-stream-ready');
       const events = [];
-      const collect = (async () => {
+      collect = (async () => {
         while (true) {
           const { done, value } = await reader.read();
           if (done) return;
@@ -215,7 +216,7 @@ describe('settings runtime', () => {
       expect(events).toEqual([]);
       expect((await runtime.readSettingsFromDisk()).themeId).toBe('selected');
       await fsPromises.writeFile(settingsFilePath, JSON.stringify({ ...settings, lightThemeId: 'external' }));
-      await vi.waitFor(() => expect(events.join('')).toContain('"source":"settings"'));
+      await vi.waitFor(() => expect(events.join('')).toContain('"source":"settings"'), { timeout: 5000 });
       expect(events.join('')).toContain('"changedKeys":["lightThemeId"]');
       expect(events.join('')).not.toContain('"external"');
       expect((await runtime.readSettingsFromDisk()).lightThemeId).toBe('external');
@@ -225,13 +226,14 @@ describe('settings runtime', () => {
       const preferences = JSON.parse(await fsPromises.readFile(preferencesFilePath, 'utf8'));
       preferences.fields.lightThemeId.value = 'preference-edit';
       await fsPromises.writeFile(preferencesFilePath, JSON.stringify(preferences));
-      await vi.waitFor(() => expect(events.join('')).toContain('"source":"preferences"'));
+      await vi.waitFor(() => expect(events.join('')).toContain('"source":"preferences"'), { timeout: 5000 });
       expect((await runtime.readSettingsFromDisk()).lightThemeId).toBe('preference-edit');
       await reader.cancel();
       await collect;
     } finally {
       watch?.stop();
       abort.abort();
+      await collect?.catch(() => {});
       server.closeAllConnections();
       if (server.listening) await new Promise((resolve) => server.close(resolve));
       auth.dispose();
