@@ -3,9 +3,9 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  # Exercise the package on stacked pull requests too.
   pull_request:
-    branches: [main]
-    paths: ['vertracloud.config', 'deploy/vertra/**', '.github/workflows/vertra.yml', 'packages/web/server/lib/server-frame/health-route.ts']
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
@@ -57,8 +57,12 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+  checks:
+    if: github.repository == 'Personed/openchamber' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    uses: ./.github/workflows/oc-review.yml
+
   publish:
-    needs: package
+    needs: [package, checks]
     if: github.repository == 'Personed/openchamber' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     concurrency:
       group: vertra-live
