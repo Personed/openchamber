@@ -47,11 +47,13 @@ function RepositoryCatalog({ installation, busy, onApprove }: { installation: Gi
   return <div className="space-y-3">
     <SettingsControlGroup title={t('settings.githubAutonomy.repository')}>
       <Input value={query} className="h-8 max-w-64" disabled={busy} onChange={event => { setQuery(event.target.value); setSelected(null); }} aria-label={t('githubProjectImport.searchLoaded')} placeholder={t('githubProjectImport.searchLoaded')} />
-      <SettingsRadioGroup aria-label={t('settings.githubAutonomy.repository')} className="max-h-48 overflow-auto">
-        {rows.map(item => <SettingsRadioOption key={item.id} selected={item.id === selected} disabled={busy || item.archived || item.disabled}
-          label={<span className="wrap-anywhere" dir="auto">{item.fullName}</span>} description={item.disabled ? t('githubProjectImport.disabled') : item.archived ? t('githubProjectImport.archived') : t(item.private ? 'settings.githubAutonomy.private' : 'settings.githubAutonomy.public')}
-          onSelect={() => setSelected(item.id)} />)}
-      </SettingsRadioGroup>
+      <div className="max-h-48 overflow-auto">
+        <SettingsRadioGroup aria-label={t('settings.githubAutonomy.repository')}>
+          {rows.map(item => <SettingsRadioOption key={item.id} selected={item.id === selected} disabled={busy || item.archived || item.disabled}
+            label={<span className="wrap-anywhere" dir="auto">{item.fullName}</span>} description={item.disabled ? t('githubProjectImport.disabled') : item.archived ? t('githubProjectImport.archived') : t(item.private ? 'settings.githubAutonomy.private' : 'settings.githubAutonomy.public')}
+            onSelect={() => setSelected(item.id)} />)}
+        </SettingsRadioGroup>
+      </div>
       <CatalogStatus phase={catalog.phase} empty={catalog.items.length === 0} kind="repository" busy={busy} more={catalog.nextPage !== null} loadMore={catalog.loadMore} />
       {catalog.phase === 'ready' && catalog.items.length > 0 && rows.length === 0 ? <p className={SETTINGS_HELPER_CLASS}>{t('githubProjectImport.noMatches')}</p> : null}
     </SettingsControlGroup>
@@ -66,11 +68,13 @@ function ApprovalCatalog({ busy, onApprove }: { busy: boolean; onApprove: (selec
   const installation = catalog.phase === 'ready' ? catalog.items.find(item => item.id === selected && !item.suspended) : undefined;
   return <div className="space-y-3">
     <SettingsControlGroup title={t('githubProjectImport.account')}>
-      <SettingsRadioGroup aria-label={t('githubProjectImport.account')} className="max-h-36 overflow-auto">
-        {catalog.items.map(item => <SettingsRadioOption key={item.id} label={item.account.login} selected={item.id === selected} disabled={busy || item.suspended}
-          description={t(item.repositorySelection === 'all' ? 'settings.githubAutonomy.allRepositories' : 'settings.githubAutonomy.selectedRepositories')}
-          onSelect={() => setSelected(item.id)} />)}
-      </SettingsRadioGroup>
+      <div className="max-h-36 overflow-auto">
+        <SettingsRadioGroup aria-label={t('githubProjectImport.account')}>
+          {catalog.items.map(item => <SettingsRadioOption key={item.id} label={item.account.login} selected={item.id === selected} disabled={busy || item.suspended}
+            description={t(item.repositorySelection === 'all' ? 'settings.githubAutonomy.allRepositories' : 'settings.githubAutonomy.selectedRepositories')}
+            onSelect={() => setSelected(item.id)} />)}
+        </SettingsRadioGroup>
+      </div>
       <CatalogStatus phase={catalog.phase} empty={catalog.items.length === 0} kind="account" busy={busy} more={catalog.nextPage !== null} loadMore={catalog.loadMore} />
     </SettingsControlGroup>
     {installation ? <RepositoryCatalog key={installation.id} installation={installation} busy={busy} onApprove={onApprove} /> : null}

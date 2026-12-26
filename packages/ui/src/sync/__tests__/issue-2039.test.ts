@@ -170,6 +170,7 @@ mock.module("@/stores/useProjectsStore", () => ({
 
 mock.module("@/stores/useDirectoryStore", () => ({
   isDirectoryUnknown: () => false,
+  isDirectoryOfAnotherRuntime: () => false,
   useDirectoryStore: {
     getState: () => ({
       currentDirectory: null,
@@ -355,6 +356,7 @@ mock.module("../session-actions", () => ({
     return session
   }),
   forkAfterMessage: mock(async () => undefined),
+  applyModelPickToRetry: mock(async () => undefined),
   adoptSessionMove: () => undefined,
   markSessionStatus: () => undefined,
   openPendingSessionTranscript: () => undefined,

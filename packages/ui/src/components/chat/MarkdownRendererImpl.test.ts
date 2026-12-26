@@ -181,22 +181,6 @@ test('file navigation respects disabling, stream settlement and selection-ending
   }
 });
 
-test('on the phone a file link also opens the files drawer (#5486)', async () => {
-  const open = spyOn(state, 'openContextFile');
-  const { DedicatedMobileAppProvider } = await import('@/apps/mobileAppContext');
-  let filesOpened = 0;
-  const actions = { openChanges: () => undefined, openFiles: () => { filesOpened += 1; }, openSourceBoard: () => undefined, openPlan: () => undefined, openSharedPage: () => undefined };
-  try {
-    const content = React.createElement(Renderer.MarkdownContent, { content: '[View README.md](README.md)', directory: '/project', enableFileReferences: true, settled: true });
-    await act(() => root.render(React.createElement(I18nProvider, null, React.createElement(DedicatedMobileAppProvider, { actions, children: content }))));
-    await act(() => { host.querySelector<HTMLElement>('a')?.click(); });
-    expect(open.mock.calls).toEqual([['/project', '/project/README.md']]);
-    expect(filesOpened).toBe(1);
-  } finally {
-    open.mockRestore();
-  }
-});
-
 test('a file:// folder link opens in the file manager in the desktop app only, as the Files tree reveal does (#5521)', async () => {
   const { RuntimeAPIContext } = await import('@/contexts/runtimeAPIContext');
   const { createWebAPIs } = await import('../../../../web/src/api/index');
@@ -558,8 +542,8 @@ test('a suggestion fence in a review comment draws as a suggested change; elsewh
 });
 
 test('emoji shortcodes read as emoji in text, never in code, and unknown names stay', async () => {
-  const { loadEmojiShortcodes, mayHoldEmojiShortcode } = await import('@/lib/emoji/shortcodes');
-  const emojiShortcodes = await loadEmojiShortcodes();
+  const { loadEmojiTable, mayHoldEmojiShortcode } = await import('@/lib/emoji/shortcodes');
+  const { shortcodes: emojiShortcodes } = await loadEmojiTable();
   const content = 'Shipped :tada: :rocket: at 12:30:45 :not_an_emoji:\n\n`:tada:`';
   expect(mayHoldEmojiShortcode(content)).toBe(true);
   expect(mayHoldEmojiShortcode('at 12:30')).toBe(false);

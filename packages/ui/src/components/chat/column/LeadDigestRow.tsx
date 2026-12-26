@@ -3,7 +3,8 @@ import { create } from 'zustand';
 
 import { SimpleMarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { toast } from '@/components/ui';
-import { Button } from '@/components/ui/button';
+import { Button, ButtonFeedback } from '@/components/ui/button';
+import { PauseClock } from '@/components/ui/pause-clock';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { isVSCodeRuntime } from '@/lib/desktop';
 import { MobileWorkspaceContext, openMobileWorkspace } from '@/lib/mobileWorkspaceTabs';
@@ -36,6 +37,7 @@ import { useLeadReplies } from './leadReplies';
 import { LeadTrackRow } from './LeadTrackRow';
 import { useLeadChildren, type LeadChild } from './leadTracks';
 import { CHAT_STRIP_BUTTON_CLASS, chatStripClass } from './chatStrip';
+import { useShownSession } from './useShownSession';
 
 type Translate = ReturnType<typeof useI18n>['t'];
 
@@ -85,10 +87,10 @@ const SuggestionItem: React.FC<{
         <span className="shrink-0 py-0.5 typography-micro text-muted-foreground">{t(sent ? 'chat.leadDigest.accepted' : 'chat.leadDigest.declined')}</span>
       ) : (
         <div className="flex shrink-0 items-center gap-1">
-          <Button size="xs" variant={draft === true ? 'default' : 'chip'} aria-pressed={draft === true} disabled={disabled} onClick={() => onDecide(true)}>
+          <Button size="xs" variant="chip" aria-pressed={draft === true} disabled={disabled} onClick={() => onDecide(true)}>
             {t('chat.leadDigest.accept')}
           </Button>
-          <Button size="xs" variant={draft === false ? 'default' : 'chip'} aria-pressed={draft === false} disabled={disabled} onClick={() => onDecide(false)}>
+          <Button size="xs" variant="chip" aria-pressed={draft === false} disabled={disabled} onClick={() => onDecide(false)}>
             {t('chat.leadDigest.decline')}
           </Button>
         </div>
@@ -99,21 +101,31 @@ const SuggestionItem: React.FC<{
 
 const useAgentsKey = create<string | null>(() => null);
 
-const selectMetadata = (session: Session | undefined) => session?.metadata;
-
-const digestByMetadata = new WeakMap<NonNullable<Session['metadata']>, ReturnType<typeof getLeadDigest>>();
-function digestFor(metadata: Session['metadata']) {
-  if (!metadata) return null;
-  if (!digestByMetadata.has(metadata)) digestByMetadata.set(metadata, getLeadDigest({ metadata }));
-  return digestByMetadata.get(metadata) ?? null;
+type Digest = ReturnType<typeof getLeadDigest>;
+const digestByMetadata = new WeakMap<NonNullable<Session['metadata']>, Digest>();
+function digestSelector() {
+  let previous: Digest = null;
+  return (session: Session | undefined) => {
+    const metadata = session?.metadata;
+    if (!metadata) return undefined;
+    if (!digestByMetadata.has(metadata)) {
+      const next = getLeadDigest({ metadata });
+      const unchanged = previous && next && previous.updatedAt === next.updatedAt && JSON.stringify(previous) === JSON.stringify(next);
+      digestByMetadata.set(metadata, unchanged ? previous : next);
+    }
+    previous = digestByMetadata.get(metadata) ?? null;
+    return previous;
+  };
 }
 
 function useDigest(sessionId: string, directory: string, owner: string, active = true) {
-  const metadata = useLeadSessionSelector(active ? sessionId : null, directory, selectMetadata);
-  const listed = useGlobalSessionsStore((state) => !active || metadata ? undefined : state.entityById.get(sessionId)?.metadata);
-  const digest = active ? digestFor(metadata ?? listed) : null;
+  const selectDigest = React.useMemo(digestSelector, []);
+  const live = useLeadSessionSelector(active ? sessionId : null, directory, selectDigest);
+  const listed = useGlobalSessionsStore((state) => !active || live !== undefined ? undefined : selectDigest(state.entityById.get(sessionId)));
+  const resolved = live === undefined ? listed : live;
+  const digest = resolved ?? null;
   const replies = useLeadReplies(active ? sessionId : '', directory, digest?.updatedAt ?? Number.POSITIVE_INFINITY);
-  const { current, sending, isSending } = useLeadDraft(owner, active && (metadata || listed) ? digest : undefined);
+  const { current, sending, isSending } = useLeadDraft(owner, active ? resolved : undefined);
   const openQuestions = digest?.questions.filter((item) => (
     !current.sentAnswers.has(answeredQuestionKey(item)) && !replies.answered.has(answeredQuestionKey(item)) && !replies.answered.has(item.id) && !replies.answered.has(item.title)
   )) ?? [];
@@ -122,12 +134,12 @@ function useDigest(sessionId: string, directory: string, owner: string, active =
 
 type LeadProps = { sessionId: string; directory: string; owner: string };
 
-export function LeadContextPanel({ directory }: { directory: string | null }) {
+export const LeadContextPanel = React.memo(function LeadContextPanel({ directory }: { directory: string | null }) {
   const sessionId = useSessionUIStore((state) => state.currentSessionId);
   const { key } = useLeadView(sessionId, directory ?? undefined);
   if (!key || !sessionId || !directory) return <SubagentsPanel directory={directory} />;
   return <div className="flex h-full min-h-0 flex-col"><LeadPanel key={key} owner={key} sessionId={sessionId} directory={directory} /></div>;
-}
+});
 
 const LEAD_TABS = [
   { id: 'overview', icon: 'lead', labelKey: 'overview.title' },
@@ -145,7 +157,8 @@ function LeadPanel({ onNavigate, ...props }: LeadProps & { onNavigate?: () => vo
   const leaveWorkspace = useLeaveWorkStatus();
   const title = useSessionSelector(props.sessionId, props.directory, selectTitle);
   const agents = useAgentsKey((key) => key === props.owner);
-  const state = useDigest(props.sessionId, props.directory, props.owner, useLeadVisible() && !agents);
+  const visible = useLeadVisible();
+  const state = useDigest(props.sessionId, props.directory, props.owner, visible && !agents);
   const overview = useOverview({
     ...props, agents, digestAt: state.digest?.updatedAt,
     sent: state.current.sentAnswers.size + state.current.sentSuggestions.size,
@@ -158,10 +171,10 @@ function LeadPanel({ onNavigate, ...props }: LeadProps & { onNavigate?: () => vo
     </PanelViewHeader>
   );
   return (
-    <>
+    <PauseClock paused={!visible}>
       {onNavigate ? <div className="flex min-w-0 shrink-0 ps-2 pe-12 py-2">{tabs}</div> : <ContextPanelHeaderToolbar>{tabs}</ContextPanelHeaderToolbar>}
       {agents ? <SubagentsPanel directory={props.directory} /> : <Overview {...props} summaryTab={!!leaveWorkspace} state={state} overview={overview} onNavigate={onNavigate ?? leaveWorkspace ?? undefined} />}
-    </>
+    </PauseClock>
   );
 }
 
@@ -170,6 +183,12 @@ export function LeadDigestRow({ sessionId, directory, compact, visible = true }:
   return key && sessionId && directory
     ? <LeadEntry key={key} owner={key} sessionId={sessionId} directory={directory} compact={compact} visible={visible} activity={activity} toggle={toggle} />
     : null;
+}
+
+export function ShownLeadStrip({ directory: columnDirectory, ...props }: { directory: string | undefined; compact: boolean; visible: boolean }) {
+  const { session, early } = useShownSession();
+  const directory = early ? session.directory ?? undefined : columnDirectory;
+  return <LeadDigestRow key={session.sessionId ?? ''} {...props} sessionId={session.sessionId} directory={directory} />;
 }
 
 const stripButton = CHAT_STRIP_BUTTON_CLASS;
@@ -226,6 +245,16 @@ function LeadEntry({ compact, activity, toggle, visible, ...props }: LeadProps &
   );
 }
 
+function DigestItems({ items, children }: {
+  items: readonly { sessionId?: string }[];
+  children: (byId: ReadonlyMap<string, LeadChild>, now: number) => React.ReactNode;
+}) {
+  const visible = useLeadVisible();
+  const byId = useLeadChildren(visible ? items.flatMap(item => item.sessionId ? [item.sessionId] : []) : []);
+  const now = useMinuteTickerNow(visible && items.length > 0);
+  return children(useVisibleDigest(visible, byId), now);
+}
+
 const Overview = ({ sessionId, directory, owner, onNavigate, state, overview, summaryTab }: LeadProps & {
   summaryTab: boolean;
   onNavigate?: () => void;
@@ -234,14 +263,10 @@ const Overview = ({ sessionId, directory, owner, onNavigate, state, overview, su
 }) => {
   const { t } = useI18n();
   const { digest, current, sending, isSending, replies, openQuestions } = state;
-  const { tracks, childIds } = React.useMemo(() => {
+  const tracks = React.useMemo(() => {
     const directions = new Set(overview.data?.directions?.map(({ id }) => id));
-    const tracks = digest?.tracks.filter((track) => !directions.has(track.id)) ?? [];
-    const childIds = [...new Set([...tracks, ...digest?.questions ?? []].flatMap((item) => item.sessionId ? [item.sessionId] : []))];
-    return { tracks, childIds };
+    return digest?.tracks.filter((track) => !directions.has(track.id)) ?? [];
   }, [digest, overview.data?.directions]);
-  const childrenById = useLeadChildren(childIds);
-  const now = useMinuteTickerNow(true);
   const [sentCards, setSentCards] = React.useState<readonly SentCard[]>([]);
   const draft: Draft = current;
   const setDraft = (next: Draft) => saveDraft(owner, { ...current, ...next }, false);
@@ -331,7 +356,7 @@ const Overview = ({ sessionId, directory, owner, onNavigate, state, overview, su
           <section className="flex flex-col gap-1.5">
             <SectionTitle waiting={openQuestions.length > 0}>{t('chat.leadDigest.needsYou')}</SectionTitle>
             <ul className="flex flex-col gap-2">
-              {openQuestions.map((item) => {
+              <DigestItems items={openQuestions}>{(childrenById, now) => openQuestions.map((item) => {
                 const key = answeredQuestionKey(item);
                 const answer = draft.answers.get(key);
                 if (answer && isDecided(answer)) {
@@ -351,7 +376,7 @@ const Overview = ({ sessionId, directory, owner, onNavigate, state, overview, su
                     onAnswerWithNote={() => answerWithNote(key)}
                   />
                 );
-              })}
+              })}</DigestItems>
               {sentCards.map(({ item, draft: answer }) => (
                 <AnsweredQuestionCard key={answeredQuestionKey(item)} item={item} draft={answer} disabled />
               ))}
@@ -379,8 +404,8 @@ const Overview = ({ sessionId, directory, owner, onNavigate, state, overview, su
   );
   const sendButton = staged > 0 || sending ? (
     <div className="flex shrink-0 justify-end border-t border-[var(--interactive-border)] px-4 py-2">
-      <Button size="sm" disabled={staged === 0 || sending} onClick={() => send(draft)}>
-        {t('chat.leadDigest.send')}
+      <Button size="sm" disabled={staged === 0 || sending} aria-busy={sending} onClick={() => send(draft)}>
+        <ButtonFeedback state={sending ? 'pending' : null}>{t('chat.leadDigest.send')}</ButtonFeedback>
       </Button>
     </div>
   ) : null;
@@ -391,7 +416,7 @@ const Overview = ({ sessionId, directory, owner, onNavigate, state, overview, su
           <section className="flex flex-col gap-1">
             <SectionTitle>{t('chat.leadDigest.now')}</SectionTitle>
             <ul className="-mx-2 flex flex-col">
-              {tracks.map((track) => (
+              <DigestItems items={tracks}>{(childrenById, now) => tracks.map((track) => (
                 <LeadTrackRow
                   key={track.id}
                   track={track}
@@ -399,7 +424,7 @@ const Overview = ({ sessionId, directory, owner, onNavigate, state, overview, su
                   now={now}
                   onOpen={openChild}
                 />
-              ))}
+              ))}</DigestItems>
             </ul>
           </section>
         ) : null}

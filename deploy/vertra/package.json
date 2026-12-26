@@ -4,6 +4,6 @@
   "private": true,
   "workspaces": ["web", "sdk"],
   "dependencies": {
-    "@opencode/cli-linux-x64-baseline": "2.6.6"
+    "@opencode/cli-linux-x64-baseline": "2.6.7"
   }
 }

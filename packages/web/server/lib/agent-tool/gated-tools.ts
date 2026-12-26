@@ -3,6 +3,7 @@ import { REPORT_TOOL, WORKFLOW_ANSWER_TOOL } from '../openchamber-control/action
 import { workerReport } from '../pools/contracts.js';
 import { workerActions, workerGuidance } from '../pools/worker-policy.js';
 import { MODEL_REQUEST_HOOKS } from '../opencode/model-request-hooks.js';
+export { SUBAGENT_CONTEXT_HOOK } from '../dispatch-results/subagent-context.js';
 import { INTERIM_NOTE_ENTRY, INTERIM_NOTE_HOOK } from './interim-note.js';
 import {
   REPORT_MAX_MINUTES,
@@ -55,7 +56,7 @@ export const SQUAD_REPORT_HOOK = `
         if (!report) return
         draft.tools.openchamber_report = {
           ...report,
-          description: "Include state and summary. For progress or waiting add only evidence; waiting also accepts minutes (estimated duration, 1–1440). Send knowledge and tasks in the final report. Ask the owner with needs-decision and question. Use done for completed research, including findings and outcome fail for a negative verdict. Use failed without outcome for a technical failure. After a final report, answer in plain language.",
+          description: "Include state and summary. For progress or waiting add only evidence; waiting also accepts minutes (estimated duration, 1–1440). Send knowledge and tasks in the final report. With needs-decision use question for a decision or help:{task,reason} to ask the owner for another worker. A help request ends your turn and starts nobody. Use done for completed research, including findings and outcome fail for a negative verdict. Use failed without outcome for a technical failure. After a final report, answer in plain language.",
           input: { type: "object", properties: { parameters: ${JSON.stringify(squadParameters)} }, required: ["parameters"] },
         }
       } else if (report?.input?.properties?.parameters) {

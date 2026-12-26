@@ -9,12 +9,12 @@ import {
     getToolFilePath, getToolReadOffset, getToolShortDescription, getToolSkillMetadata,
     isActivityRunning, openStaticToolFile, openStaticToolImage, resolveSkillFilePath,
 } from '../../../message/parts/staticToolDetails';
-import { TOOL_ROW_DESCRIPTION_CLASS, TOOL_ROW_TITLE_CLASS } from '../../../message/parts/toolRow/toolRowStyles';
+import { TOOL_ICON_ACTION_CLASS, TOOL_LINK_CLASS, TOOL_ROW_DESCRIPTION_CLASS, TOOL_ROW_TITLE_CLASS } from '../../../message/parts/toolRow/toolRowStyles';
 import { chatExternalLinkHref } from '../../../message/parts/chatExternalLinkHref';
 import { el, iconElement, syncAttribute, syncChildren, syncText } from '../dom';
 import type { NativeContext, NativeView } from '../types';
 import {
-    busyTitle, DESCRIPTION_COLOR, fileIcon, ICON_ACTION_CLASS, ICON_COLOR,
+    busyTitle, DESCRIPTION_COLOR, fileIcon, ICON_COLOR,
     syncColor, textSpan, TOOL_COLOR, toolIcon, toolPath,
 } from './toolDom';
 
@@ -34,11 +34,10 @@ function stopClick(event: MouseEvent) {
 }
 
 function readEntry() {
-    const button = el('button', `inline-flex !min-h-0 items-center justify-start gap-1 min-w-0 flex-1 text-start hover:opacity-90 ${TOOL_ROW_DESCRIPTION_CLASS}`, { type: 'button' });
-    const imageButton = el('button', ICON_ACTION_CLASS, { type: 'button' });
+    const button = el('button', `inline-flex !min-h-0 items-center justify-start gap-1 min-w-0 flex-1 text-start ${TOOL_LINK_CLASS} ${TOOL_ROW_DESCRIPTION_CLASS}`, { type: 'button' });
+    const imageButton = el('button', TOOL_ICON_ACTION_CLASS, { type: 'button' });
     imageButton.append(iconElement('fullscreen', 'h-3 w-3'));
     syncColor(button, DESCRIPTION_COLOR);
-    syncColor(imageButton, ICON_COLOR);
     const icon = fileIcon();
     const label = toolPath({
         singleClassName: textClass,
@@ -84,7 +83,7 @@ function searchEntry() {
 }
 
 function fetchEntry() {
-    const node = el('a', `min-w-0 flex-1 inline-flex items-center gap-1.5 underline decoration-[color:var(--tools-description)] underline-offset-2 hover:opacity-90 truncate whitespace-nowrap ${TOOL_ROW_DESCRIPTION_CLASS}`, { target: '_blank', rel: 'noopener noreferrer' });
+    const node = el('a', `min-w-0 flex-1 inline-flex items-center gap-1.5 underline decoration-[color:var(--tools-description)] underline-offset-2 hover:decoration-[color:var(--tools-title)] truncate whitespace-nowrap ${TOOL_ROW_DESCRIPTION_CLASS}`, { target: '_blank', rel: 'noopener noreferrer' });
     const label = el('span', 'min-w-0 truncate');
     const text = document.createTextNode('');
     const favicon = el('span', TOOL_LINK_ICON_CLASS);
@@ -116,7 +115,7 @@ function fetchEntry() {
 }
 
 function skillEntry() {
-    const node = el('button', `!min-h-0 min-w-0 flex-1 truncate whitespace-nowrap text-start hover:opacity-90 ${TOOL_ROW_DESCRIPTION_CLASS}`, { type: 'button' });
+    const node = el('button', `!min-h-0 min-w-0 flex-1 truncate whitespace-nowrap text-start ${TOOL_LINK_CLASS} ${TOOL_ROW_DESCRIPTION_CLASS}`, { type: 'button' });
     const text = document.createTextNode('');
     node.append(text);
     syncColor(node, TOOL_COLOR);
@@ -143,7 +142,6 @@ export function createStaticToolRow(input: StaticToolRowInput, context: NativeCo
     const titleText = document.createTextNode('');
     title.append(titleText);
     syncColor(iconContainer, ICON_COLOR);
-    syncColor(title, DESCRIPTION_COLOR);
     const icon = toolIcon(iconContainer);
     const busy = busyTitle(title);
     const fallback = textSpan();
@@ -156,6 +154,8 @@ export function createStaticToolRow(input: StaticToolRowInput, context: NativeCo
         const firstPart = activities[0]?.part;
         const presentation = firstPart?.type === 'tool' ? next.toolRows?.resolvePresentation(firstPart.tool) ?? null : null;
         const displayName = presentation?.name ?? getToolMetadata(toolName).displayName;
+        const accent = activities.length === 1 && firstPart?.type === 'tool' ? next.toolRows?.resolveAccent?.(firstPart) : undefined;
+        syncColor(title, accent ?? DESCRIPTION_COLOR);
         icon.update(toolName, presentation, next.islands);
         const running = activities.filter(isActivityRunning);
         const awaiting = next.toolRows?.callsAwaitingPermission;

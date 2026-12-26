@@ -17,7 +17,7 @@ type Maintenance = Parameters<typeof createIdleMaintenance>[0];
 type Queue = { hasLiveWork: () => boolean };
 type LoadableQueue = Queue & { load: () => Promise<void> };
 
-interface Options extends Pick<Dreaming, 'agentMemoryRuntime' | 'hiddenSessions' | 'resolveSessionDefaults' | 'isAutoModel' | 'buildOpenCodeUrl'>,
+interface Options extends Pick<Dreaming, 'agentMemoryRuntime' | 'hiddenSessions' | 'chatsScope' | 'resolveSessionDefaults' | 'isAutoModel' | 'buildOpenCodeUrl'>,
   Pick<Maintenance, 'isWarm' | 'isLead' | 'trusted' | 'client' | 'quiet' | 'readArchiveOverlay' | 'runInArchiveQueue' | 'synced'> {
   getOpenCodeAuthHeaders: () => Record<string, string>;
   projects: Parameters<typeof createMemoryProjectResolver>[0];
@@ -73,6 +73,7 @@ export function composeMemoryMaintenance(options: Options) {
   const organizer = createMemoryDreaming({
     agentMemoryRuntime, buildOpenCodeUrl, getOpenCodeAuthHeaders,
     hiddenSessions: options.hiddenSessions,
+    ...(options.chatsScope !== undefined && { chatsScope: options.chatsScope }),
     resolveSessionDefaults: options.resolveSessionDefaults,
     ...(options.isAutoModel && { isAutoModel: options.isAutoModel }),
     organize: idle.organize,

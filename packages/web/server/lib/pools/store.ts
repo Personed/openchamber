@@ -18,8 +18,9 @@ const summary = z.object({
   total: z.number(), done: z.number(), running: z.number(), blocked: z.number(),
   questions: z.array(z.object({ key: z.string(), question: z.string() })),
 });
-function decode(body: string) {
-  const pool = poolSchema.parse(JSON.parse(body));
+const parseBody = (body: string): Pool => poolSchema.parse(JSON.parse(body));
+const isLive = (pool: Pool) => pool.outbox.length > 0 || pool.state !== 'done' && pool.state !== 'stopped';
+function withLegacyVerify(pool: Pool) {
   if (!pool.explicitVerification) {
     for (const task of pool.tasks) if (task.role === 'verify') task.legacyVerify = true;
   }
@@ -36,7 +37,7 @@ const planSchema = z.object({
 export type PoolPlan = z.infer<typeof planSchema> & { id: string };
 function planFor(pool: Pool) {
   return {
-    pid: pool.pid, stopping: pool.state === 'stopping', delivery: pool.outbox.length > 0 || hasMessages(pool),
+    pid: pool.pid, stopping: pool.state === 'stopping' || pool.tasks.some(item => item.attempt?.resolution), delivery: pool.outbox.length > 0 || hasMessages(pool),
     ready: !eligibleTasks(pool, new Map()).next().done,
     workers: pool.tasks.flatMap(item => item.attempt ? [{
       key: item.key, fence: item.attempt.fence, admitted: item.attempt.admitted, sessionId: item.attempt.sessionId,
@@ -89,7 +90,7 @@ const scheduleJoin = `LEFT JOIN pool_schedule s ON s.id=p.id AND s.revision=json
   AND json_extract(s.plan,'$.version')=${scheduleVersion}`;
 function indexPool(db: SqliteConnection, pool: Pool) {
   db.run('INSERT OR REPLACE INTO pool_schedule(id,revision,plan,queue) VALUES(?,?,?,?)',
-    [pool.poolId, pool.revision, JSON.stringify({ version: scheduleVersion, ...planFor(pool) }), JSON.stringify(queueFor(pool))]);
+    [pool.poolId, pool.revision, JSON.stringify({ version: scheduleVersion, messageCount: pool.messages.length, ...planFor(pool) }), JSON.stringify(queueFor(pool))]);
 }
 
 function publicReport({ state, summary, evidence, outcome, findings, artifacts, waitingFor, waitingOn, minutes, waitOver }: Report) {
@@ -114,13 +115,24 @@ function taskDetails(task: Item) {
 export function createPoolStore(dataDir: string) {
   let connection: SqliteConnection | undefined;
   const open = () => connection ??= openOrchestrator(dataDir);
+  const checkedBodies = new Map<string, { body: string; checked: string }>();
+  const decode = (body: string, id?: string) => {
+    const known = id === undefined ? undefined : checkedBodies.get(id);
+    if (known?.body === body) {
+      const pool: Pool = JSON.parse(known.checked);
+      return withLegacyVerify(pool);
+    }
+    const pool = parseBody(body);
+    if (id !== undefined && isLive(pool)) checkedBodies.set(id, { body, checked: JSON.stringify(pool) });
+    return withLegacyVerify(pool);
+  };
   const exists = () => Boolean(connection) || hasOrchestrator(dataDir, 'pools');
   const active = () => !exists() ? [] : open().all('SELECT body FROM pools WHERE active=1 ORDER BY rowid').map(value => decode(row.parse(value).body));
   const owned = (owner: string) => !exists() ? [] : open().all('SELECT summary AS body FROM pools WHERE owner=? ORDER BY rowid DESC', [owner])
     .map(value => summary.parse(JSON.parse(row.parse(value).body)));
   const get = (id: string) => {
     const value = open().all('SELECT body FROM pools WHERE id=?', [id])[0];
-    return value ? decode(row.parse(value).body) : null;
+    return value ? decode(row.parse(value).body, id) : null;
   };
   function plans(poolId?: string) {
     if (!exists()) return [];
@@ -142,7 +154,8 @@ export function createPoolStore(dataDir: string) {
       return { sessionId, poolId, revision: z.number().parse(result.revision), messages: entries.map(publicMessage) };
     }
     if (key && artifactId) return readArtifact(open(), sessionId, poolId, key, artifactId);
-    const read = () => open().get(`SELECT s.revision, CASE WHEN ? IS NULL THEN s.queue END AS queue,
+    const read = () => open().get(`SELECT s.revision, json_extract(s.plan,'$.messageCount') AS messageCount,
+      CASE WHEN ? IS NULL THEN s.queue END AS queue,
       CASE WHEN ? IS NOT NULL THEN (SELECT json_extract(p.body,'$.tasks['||j.key||']')
         FROM json_each(s.queue) j WHERE json_extract(j.value,'$.key')=? LIMIT 1) END AS task
       FROM pools p ${scheduleJoin}
@@ -157,7 +170,8 @@ export function createPoolStore(dataDir: string) {
     const revision = z.number().parse(found.revision);
     const task = isString(found.task) ? itemSchema.parse(JSON.parse(found.task)) : undefined;
     const details = task && { sessionId, poolId, revision, ...taskDetails(task) };
-    if (!key) return { sessionId, poolId, revision, tasks: queueSchema.parse(JSON.parse(z.string().parse(found.queue))), details };
+    if (!key) return { sessionId, poolId, revision, messageCount: z.number().int().nonnegative().optional().parse(found.messageCount ?? undefined),
+      tasks: queueSchema.parse(JSON.parse(z.string().parse(found.queue))), details };
     if (!details) throw new OpenChamberControlError('Squad task not found', 404);
     return details;
   }
@@ -173,7 +187,9 @@ export function createPoolStore(dataDir: string) {
       const validated = poolSchema.parse(pool);
       const body = JSON.stringify(validated);
       indexPool(db, validated);
-      const live = pool.outbox.length > 0 || pool.state !== 'done' && pool.state !== 'stopped';
+      const live = isLive(pool);
+      if (live) checkedBodies.set(pool.poolId, { body, checked: body });
+      else checkedBodies.delete(pool.poolId);
       db.run('INSERT INTO pools VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET active=excluded.active,body=excluded.body,summary=excluded.summary',
         [pool.poolId, pool.owner, Number(live), body, JSON.stringify(projection(pool))]);
     }));
@@ -183,5 +199,5 @@ export function createPoolStore(dataDir: string) {
       saveArtifacts(open(), poolId, key, inputs, captured),
     latest: (id: string) => latest(open(), id),
     page: (id: string, input: Parameters<typeof page>[2]) => page(open(), id, input),
-    exists, close() { connection?.close(); connection = undefined; } };
+    exists, close() { connection?.close(); connection = undefined; checkedBodies.clear(); } };
 }

@@ -28,12 +28,12 @@ const assistant = (id: string, parts: Part[], finish?: AssistantMessage['finish'
     return { info, parts };
 };
 
-const turnEntry = (messages: ChatMessageEntry[]): TimelineEntry => {
+const turnEntry = (messages: ChatMessageEntry[], isLastTurn = true): TimelineEntry => {
     const turn = projectTurnRecords([
         { info: { id: 'user', sessionID: 'session', role: 'user', time: { created: 1 } }, parts: [textPart('prompt', 'Explain')] },
         ...messages,
     ]).turns[0]!;
-    return { kind: 'turn', key: `turn:${turn.turnId}`, turn, isLastTurn: true };
+    return { kind: 'turn', key: `turn:${turn.turnId}`, turn, isLastTurn };
 };
 
 const summary: TimelineRowsOptions = { expandedTurns: new Map(), showReasoningTraces: true };
@@ -124,6 +124,8 @@ describe('buildTimelineRows', () => {
         const rows = buildTimelineRows([turnEntry([assistant('step', calls)])], { ...summary, working: true, expandedTurns: new Map([['group:read-0', true], [groupAllKey('group:read-0'), true]]) }, []);
         expect(rows.map((row) => row.key)).toEqual(['turn:user', 'group:read-0', 'step:step', 'step:step:read-24:0']);
         expect(rows[2]?.kind === 'turn-message' && rows[2].slice).toEqual({ to: { partId: 'read-24', offset: 0 }, index: 0, count: 2 });
+        expect(rows[2]?.kind === 'turn-message' && rows[2].lineKeys).toEqual(['group:read-0']);
+        expect(rows[3]?.kind === 'turn-message' && rows[3].lineKeys).toEqual(['group:read-0']);
     });
 
     test('keeps an answer still being written in one row', () => {
@@ -141,6 +143,26 @@ describe('buildTimelineRows', () => {
 
         const opened = buildTimelineRows([entry], { ...summary, expandedTurns: new Map([['user', true]]) }, []);
         expect(opened.map((row) => row.key)).toEqual(['turn:user', 'fold:user', 'step:step', 'step:step:note:0', 'step:answer']);
+    });
+
+    test('a finished turn is walked once, and again when its steps open or notes are kept', () => {
+        let reads = 0;
+        const step = assistant('step', [readPart], 'tool-calls');
+        const parts = step.parts;
+        Object.defineProperty(step, 'parts', { get: () => { reads += 1; return parts; } });
+        const entry = turnEntry([step, assistant('final', [textPart('answer', 'Done')], 'stop')], false);
+        const first = buildTimelineRows([entry], summary, []);
+        reads = 0;
+        expect(buildTimelineRows([entry], { ...summary, working: true }, first)).toBe(first);
+        expect(reads).toBe(0);
+
+        const turnId = entry.kind === 'turn' ? entry.turn.turnId : '';
+        const opened = { ...summary, expandedTurns: new Map([[turnId, true]]) };
+        const fresh = buildTimelineRows([{ ...entry }], opened, []);
+        expect(buildTimelineRows([entry], opened, first).map((row) => row.key)).toEqual(fresh.map((row) => row.key));
+        reads = 0;
+        buildTimelineRows([entry], { ...opened, keepNotes: true }, first);
+        expect(reads).toBeGreaterThan(0);
     });
 
     test('keeps the row objects that did not change', () => {

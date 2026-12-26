@@ -14,6 +14,8 @@ import { HoverTooltip } from '@/components/ui/row-tooltip';
 import { useI18n } from '@/lib/i18n';
 import { useDeviceInfo } from '@/lib/device';
 import { useGuestToolPresentation } from '@/lib/guests/tool-presentation';
+import { useGuestToolAccents } from '@/lib/guests/useGuestToolAccents';
+import { useChatTranscriptDirectory } from '@/components/chat/chatColumnSession';
 import { RuntimeAPIContext } from '@/contexts/runtimeAPIContext';
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
 import { useUIStore } from '@/stores/useUIStore';
@@ -27,10 +29,7 @@ import {
     getToolFilePath, getToolReadOffset, getToolShortDescription, getToolSkillMetadata,
     isActivityRunning, openStaticToolFile, openStaticToolImage, resolveSkillFilePath,
 } from './staticToolDetails';
-
-const TOOL_ROW_TEXT_CLASS = '!text-[length:var(--text-meta)] !leading-5 sm:!leading-6 tracking-normal';
-const TOOL_ROW_TITLE_CLASS = cn('typography-meta font-normal', TOOL_ROW_TEXT_CLASS);
-const TOOL_ROW_DESCRIPTION_CLASS = cn('typography-meta', TOOL_ROW_TEXT_CLASS);
+import { TOOL_ICON_ACTION_CLASS, TOOL_LINK_CLASS, TOOL_ROW_DESCRIPTION_CLASS, TOOL_ROW_TITLE_CLASS } from './toolRow/toolRowStyles';
 
 const renderReadFilePath = (displayPath: string, animate = true) => {
     const lastSlash = displayPath.lastIndexOf('/');
@@ -117,6 +116,8 @@ const StaticToolRowInner: React.FC<{
     const { isMobile } = useDeviceInfo();
     const firstPart = activities[0]?.part;
     const presentation = useGuestToolPresentation(firstPart?.type === 'tool' ? firstPart.tool : null);
+    const resolveAccent = useGuestToolAccents(useChatTranscriptDirectory() ?? undefined);
+    const accent = activities.length === 1 && firstPart?.type === 'tool' ? resolveAccent?.(firstPart) : undefined;
     const displayName = presentation?.name ?? getToolMetadata(toolName).displayName;
     const icon = getToolIcon(toolName, presentation);
     const isReadGroup = toolName.toLowerCase() === 'read';
@@ -202,7 +203,7 @@ const StaticToolRowInner: React.FC<{
                 active={hasRunningActivity}
                 minDurationMs={1000}
                 className={cn(TOOL_ROW_TITLE_CLASS, 'inline-flex items-center flex-shrink-0')}
-                style={{ color: 'var(--tools-description)' }}
+                style={{ color: accent ?? 'var(--tools-description)' }}
                 title={displayName}
             >
                 {displayName}
@@ -219,11 +220,7 @@ const StaticToolRowInner: React.FC<{
                                         event.stopPropagation();
                                         handleOpenImageExpanded(entry.path);
                                     }}
-                                    className={cn(
-                                        'oc-row-icon-button flex-shrink-0 inline-flex h-4 w-4 items-center justify-center rounded transition-opacity',
-                                        'opacity-60 hover:opacity-100 focus-visible:opacity-100',
-                                    )}
-                                    style={{ color: 'var(--tools-icon)' }}
+                                    className={TOOL_ICON_ACTION_CLASS}
                                     aria-label={t('chat.toolPart.openImageExpanded')}
                                 >
                                     <Icon name="fullscreen" className="h-3 w-3" />
@@ -237,7 +234,7 @@ const StaticToolRowInner: React.FC<{
                                 event.stopPropagation();
                                 handleFileClick(entry.path, entry.offset);
                             }}
-                            className={cn('inline-flex !min-h-0 items-center justify-start gap-1 min-w-0 flex-1 text-start hover:opacity-90', TOOL_ROW_DESCRIPTION_CLASS)}
+                            className={cn('inline-flex !min-h-0 items-center justify-start gap-1 min-w-0 flex-1 text-start', TOOL_LINK_CLASS, TOOL_ROW_DESCRIPTION_CLASS)}
                             style={{ color: 'var(--tools-description)' }}
                             title={entry.offset ? `${entry.displayPath}:${entry.offset}` : entry.displayPath}
                         >
@@ -267,7 +264,7 @@ const StaticToolRowInner: React.FC<{
                         key={`${url}-${index}`}
                         href={url}
                         className={cn(
-                            'min-w-0 flex-1 inline-flex items-center gap-1.5 underline decoration-[color:var(--tools-description)] underline-offset-2 hover:opacity-90',
+                            'min-w-0 flex-1 inline-flex items-center gap-1.5 underline decoration-[color:var(--tools-description)] underline-offset-2 hover:decoration-[color:var(--tools-title)]',
                             'truncate whitespace-nowrap', TOOL_ROW_DESCRIPTION_CLASS
                         )}
                         style={{ color: 'var(--tools-title)' }}
@@ -289,7 +286,7 @@ const StaticToolRowInner: React.FC<{
                             if (entry.path) handleFileClick(entry.path);
                             else openSkillSettings(entry.name, currentDirectory);
                         }}
-                        className={cn('!min-h-0 min-w-0 flex-1 truncate whitespace-nowrap text-start hover:opacity-90', TOOL_ROW_DESCRIPTION_CLASS)}
+                        className={cn('!min-h-0 min-w-0 flex-1 truncate whitespace-nowrap text-start', TOOL_LINK_CLASS, TOOL_ROW_DESCRIPTION_CLASS)}
                         style={{ color: 'var(--tools-title)' }}
                         title={entry.path}
                     >

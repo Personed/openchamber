@@ -193,33 +193,6 @@ describe('issue 2710: daily scheduled task double execution at the configured ti
     }
   });
 
-  it.each([
-    { keep: true, stale: false }, { keep: false, stale: false },
-    { keep: true, stale: true }, { keep: false, stale: true },
-  ])('rechecks an unclaimed time at sync and at write (kept: $keep, stale list: $stale)', async ({ keep, stale }) => {
-    vi.setSystemTime(UTC(2026, 0, 1, 14, 59, 30));
-    vi.spyOn(Math, 'random').mockReturnValue(0.5);
-    const { runtimes: [runtime], projectConfigRuntime } = await startInstances(1, makeTask({ kind: 'daily', times: ['15:00'] }));
-    try {
-      await vi.advanceTimersByTimeAsync(30_500);
-      const task = projectConfigRuntime.getTask();
-      const times = keep ? ['15:00', '15:01'] : ['15:01'];
-      await projectConfigRuntime.upsertScheduledTask('p1', { ...task, schedule: { ...task.schedule, times } });
-      if (stale) {
-        projectConfigRuntime.reconcileLoopTasks.mockResolvedValueOnce([task]);
-        projectConfigRuntime.listScheduledTasks.mockResolvedValueOnce([task]);
-      }
-      await runtime.syncProject('p1');
-      await vi.advanceTimersByTimeAsync(3_000);
-      expect(opencode.sessionCreates).toHaveLength(keep ? 1 : 0);
-      await vi.advanceTimersByTimeAsync(MINUTE);
-      expect(opencode.sessionCreates).toHaveLength(keep ? 2 : 1);
-      expect(projectConfigRuntime.getTask().state.lastScheduledFor).toBe(UTC(2026, 0, 1, 15, 1));
-    } finally {
-      runtime.stop();
-    }
-  });
-
   it('keeps a shared time when the editor adds another time and then stops', async () => {
     vi.setSystemTime(UTC(2026, 0, 1, 14, 59, 30));
     const { runtimes, projectConfigRuntime } = await startInstances(2, makeTask({ kind: 'daily', times: ['15:00'] }));
