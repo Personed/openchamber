@@ -88,6 +88,7 @@ test.skipIf(!settingsHome)('a VS Code read does not seed preferences while the s
     await publishSettingsFile(preferences, '{"version":1,"fields":{"fontSize":{"value":120,"updatedAt":1}}}');
   });
   expect((await persistSettings({})).fontSize).toBe(120);
+  await readSettingsForBridge();
 });
 
 test.skipIf(!settingsHome)('a VS Code read migrates the old attachment preference and an unrelated save preserves it', async () => {

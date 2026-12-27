@@ -13,6 +13,16 @@ beforeEach(() => {
 afterEach(() => { jest.useRealTimers() })
 
 describe("createEventFlushClock", () => {
+  test("waits the full window before the first flush", () => {
+    const freshFlushes: number[] = []
+    const fresh = createEventFlushClock(() => { freshFlushes.push(Date.now()); fresh.flushed() })
+    fresh.schedule("window", false)
+    jest.advanceTimersByTime(99)
+    expect(freshFlushes).toHaveLength(0)
+    jest.advanceTimersByTime(1)
+    expect(freshFlushes).toHaveLength(1)
+  })
+
   test("holds text nobody sees for the background window", () => {
     clock.schedule("background", false)
     jest.advanceTimersByTime(BACKGROUND_WINDOW_MS - 1)
