@@ -12,7 +12,7 @@ export function createEventFlushClock(flush: () => void) {
   let cancelFrame: (() => void) | undefined
   let cancelShown: (() => void) | undefined
   let deadlineIsBackground = false
-  let last = 0
+  let last = Date.now()
   const paints = () => typeof globalThis.window?.requestAnimationFrame === "function"
     && globalThis.document?.visibilityState !== "hidden"
   return {
