@@ -84,8 +84,12 @@ jobs:
               if [[ "$GITHUB_REPOSITORY" == Personed/openchamber ]]; then
                 base=$(git show refs/remotes/origin/vertra-live:package.json | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).revision')
                 [[ "$base" =~ ^[a-f0-9]{40}$ ]] || exit 1
-                git cat-file -e "$base^{commit}"
-                set -- --base "$base"
+                if git cat-file -e "$base^{commit}" 2>/dev/null; then
+                  set -- --base "$base"
+                else
+                  # The live runtime may be a local build whose revision is not in this repository.
+                  set -- --base HEAD^1
+                fi
               else
                 set -- --base HEAD^1
               fi ;;
