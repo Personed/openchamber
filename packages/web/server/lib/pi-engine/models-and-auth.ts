@@ -165,25 +165,50 @@ export class PiModelsAndAuthRuntime {
 
   async syncConfigProviders(directory?: string): Promise<void> {
     const targetDir = directory ?? this.defaultDirectory;
-    let merged: JsonObject = {};
+    const mergedProviders: Record<string, JsonObject> = {};
+
+    const collectProviders = (configObj: JsonObject): void => {
+      for (const sectionKey of ['provider', 'providers'] as const) {
+        const section = configObj[sectionKey];
+        if (!isRecord(section)) continue;
+        for (const [providerId, rawConfig] of Object.entries(section)) {
+          if (!isRecord(rawConfig)) continue;
+          const existing = mergedProviders[providerId];
+          mergedProviders[providerId] = existing
+            ? toJsonObject({ ...existing, ...rawConfig })
+            : toJsonObject(rawConfig);
+        }
+      }
+    };
+
     try {
       const layers = readConfigLayers(targetDir);
       if (isRecord(layers.mergedConfig)) {
-        merged = toJsonObject(layers.mergedConfig);
+        collectProviders(toJsonObject(layers.mergedConfig));
       }
     } catch {
-      return;
+      void 0;
     }
 
-    const providersSection = isRecord(merged.providers)
-      ? merged.providers
-      : (isRecord(merged.provider) ? merged.provider : null);
-    if (!providersSection) return;
+    const envConfigContent = process.env.OPENCODE_CONFIG_CONTENT?.trim();
+    if (envConfigContent) {
+      try {
+        const parsedEnv = JSON.parse(envConfigContent);
+        if (isRecord(parsedEnv)) {
+          collectProviders(toJsonObject(parsedEnv));
+        }
+      } catch {
+        void 0;
+      }
+    }
 
-    for (const [providerId, rawConfig] of Object.entries(providersSection)) {
-      if (!isRecord(rawConfig)) continue;
+    if (Object.keys(mergedProviders).length === 0) return;
+
+    for (const [providerId, rawConfig] of Object.entries(mergedProviders)) {
       if (providerId === 'opencode') {
-        const opts = isRecord(rawConfig.options) ? rawConfig.options : null;
+        const opts = isRecord(rawConfig.options)
+          ? rawConfig.options
+          : (isRecord(rawConfig.settings) ? rawConfig.settings : null);
         const apiKey = asNonEmptyString(opts?.apiKey ?? rawConfig.apiKey);
         if (apiKey && apiKey !== OPENCODE_FREE_API_KEY) {
           await this.modelRuntime.setRuntimeApiKey('opencode', apiKey);
@@ -192,10 +217,12 @@ export class PiModelsAndAuthRuntime {
         continue;
       }
 
-      const opts = isRecord(rawConfig.options) ? rawConfig.options : {};
+      const opts = isRecord(rawConfig.options)
+        ? rawConfig.options
+        : (isRecord(rawConfig.settings) ? rawConfig.settings : {});
       const baseUrl = asNonEmptyString(opts.baseURL ?? opts.baseUrl ?? rawConfig.api ?? rawConfig.baseUrl);
       const apiKey = asNonEmptyString(opts.apiKey ?? rawConfig.apiKey);
-      const npmPkg = asNonEmptyString(rawConfig.npm) ?? undefined;
+      const npmPkg = asNonEmptyString(rawConfig.npm ?? rawConfig.package) ?? undefined;
       const api = normalizeCustomProviderApi(npmPkg);
 
       const customModels: NonNullable<ProviderConfig['models']> = [];

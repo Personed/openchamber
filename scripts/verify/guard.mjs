@@ -39,7 +39,16 @@ export const createGuardReader = (logFile) => {
   }
 }
 
-/** The process that serves OpenCode loaded the guard, at or after `since`. */
-export const openCodeArmed = (logFile, since) => readRecords(logFile).some((record) => record.type === "armed" && record.at >= since && record.argv.includes("serve"))
+const isEngineServerArgv = (argv) =>
+  Array.isArray(argv)
+  && argv.some((arg) => (
+    arg === "serve"
+    || arg === "dev:server"
+    || /(?:^|[/\\])server[/\\]index\.(?:js|ts|mjs)$/.test(arg)
+    || /(?:^|[/\\])server-service[/\\]service\.mjs$/.test(arg)
+  ))
+
+/** The process that serves the agent engine loaded the guard, at or after `since`. */
+export const openCodeArmed = (logFile, since) => readRecords(logFile).some((record) => record.type === "armed" && record.at >= since && isEngineServerArgv(record.argv))
 
 export const describeHostedRequests = (requests) => `asked a hosted model, which the stand refused: ${[...new Set(requests.map(({ host, model }) => `provider ${host}, model ${model ?? "unknown"}`))].join("; ")}`

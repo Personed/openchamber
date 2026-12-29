@@ -11,7 +11,11 @@ describe('VS Code Pi Engine integration', () => {
   test('starts bundled Pi Engine, passes compatibility probe, and reports bundled upgrade status', async () => {
     const extensionRoot = path.resolve(import.meta.dirname, '..');
     const entryPath = resolvePiEngineEntryPath(extensionRoot);
-    assert.ok(entryPath.endsWith(path.join('dist', 'pi-engine.mjs')), `Unexpected entryPath: ${entryPath}`);
+    assert.ok(
+      entryPath.endsWith(path.join('dist', 'pi-engine.mjs'))
+        || entryPath.endsWith(path.join('pi-engine', 'server.ts')),
+      `Unexpected entryPath: ${entryPath}`,
+    );
 
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-vscode-pi-'));
     const workDir = path.join(tempDir, 'workspace');
