@@ -24,7 +24,7 @@ test -s "$slot/start.sh"
   cd "./$slot"
   test "$(bun -p 'require("./package.json").version')" = "$(bun -p 'require("../../../package.json").version')"
   bun install --production --frozen-lockfile
-  test -x node_modules/@opencode/cli-linux-x64-baseline/bin/opencode
+  test -d web/node_modules/@earendil-works/pi-coding-agent
 )
 printf '%s\n' "$slot" > active.next
 mv -f active.next active

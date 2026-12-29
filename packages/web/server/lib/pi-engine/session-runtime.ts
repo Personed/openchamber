@@ -1,0 +1,790 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  createAgentSession,
+  DefaultResourceLoader,
+  SessionManager,
+  SettingsManager,
+  type AgentSession,
+  type ContextUsage,
+  type CreateAgentSessionOptions,
+  type SessionEntry,
+} from '@earendil-works/pi-coding-agent';
+import type { Api, ImageContent, Model } from '@earendil-works/pi-ai';
+import type { Request, Response } from '../shared/http-contracts.js';
+import type { JsonObject } from '../shared/json-values.js';
+import { asNonEmptyString } from '../shared/object-guards.js';
+import {
+  nextEngineId,
+  projectIdForDirectory,
+  ZERO_TOKENS,
+  type PermissionRule,
+  type SessionRecord,
+  type SessionWireModelRef,
+  toWireSessionInfo,
+} from './contracts.js';
+import { piUsageToTokens, type PiEventHub } from './events.js';
+import type { PiModelsAndAuthRuntime } from './models-and-auth.js';
+import type { PiPermissionsAndForms } from './permissions-and-forms.js';
+import { PiBlobStore, projectEntriesToWireMessages } from './session-projection.js';
+import { handleSessionHttpRequest } from './session-routes.js';
+import {
+  buildPromptPayload,
+  computeDirectoryGitDiff,
+  computeSessionStats,
+  formatProjectedTranscript,
+  listSessionProjects,
+  loadSessionIndex,
+  persistSessionIndex,
+} from './session-store.js';
+
+export interface InboxItem {
+  id: string;
+  sessionID: string;
+  time: { created: number };
+  type: 'user' | 'synthetic' | 'compaction';
+  payload: JsonObject;
+  delivery: 'steer' | 'queue';
+  images?: ImageContent[];
+  promptText?: string;
+}
+
+export interface LiveSessionEntry {
+  session: AgentSession;
+  sessionManager: SessionManager;
+  unsubscribe: () => void;
+  busy: boolean;
+}
+
+export interface SessionRuntimeDependencies {
+  agentDir: string;
+  defaultDirectory: string;
+  events: PiEventHub;
+  models: PiModelsAndAuthRuntime;
+  permissions: PiPermissionsAndForms;
+  blobStore: PiBlobStore;
+  inMemorySessions?: boolean | undefined;
+  onTurnFailed?: ((input: {
+    sessionID: string;
+    directory: string;
+    providerID: string;
+    modelID: string;
+    errorMessage: string;
+  }) => Promise<SessionWireModelRef | null>) | undefined;
+}
+
+const normalizeThinkingVariant = (
+  variant: string | undefined,
+): 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' => {
+  switch (variant) {
+    case 'off':
+    case 'minimal':
+    case 'low':
+    case 'medium':
+    case 'high':
+    case 'xhigh':
+      return variant;
+    case 'max':
+      return 'xhigh';
+    default:
+      return 'medium';
+  }
+};
+
+export class PiSessionRuntime {
+  readonly deps: SessionRuntimeDependencies;
+  private readonly sessionsDir: string;
+  private readonly indexPath: string;
+  private readonly records = new Map<string, SessionRecord>();
+  private readonly live = new Map<string, LiveSessionEntry>();
+  private readonly inboxes = new Map<string, InboxItem[]>();
+  private readonly instructionsBySession = new Map<string, Map<string, string>>();
+  private readonly waitResolvers = new Map<string, Set<() => void>>();
+
+  constructor(deps: SessionRuntimeDependencies) {
+    this.deps = deps;
+    this.sessionsDir = path.join(deps.agentDir, 'openchamber-sessions');
+    this.indexPath = path.join(this.sessionsDir, 'index.json');
+    this.loadIndex();
+  }
+
+  private loadIndex(): void {
+    loadSessionIndex(this.indexPath, this.deps.defaultDirectory, this.records);
+  }
+
+  private persistIndex(): void {
+    if (this.deps.inMemorySessions) return;
+    persistSessionIndex(this.sessionsDir, this.indexPath, this.records);
+  }
+
+  private resolveSessionFile(sessionID: string): string {
+    return path.join(this.sessionsDir, `${sessionID}.jsonl`);
+  }
+
+  private openSessionManager(record: SessionRecord): SessionManager {
+    if (this.deps.inMemorySessions) {
+      return SessionManager.inMemory(record.directory);
+    }
+    fs.mkdirSync(this.sessionsDir, { recursive: true });
+    const file = record.sessionFile ?? this.resolveSessionFile(record.id);
+    record.sessionFile = file;
+    if (fs.existsSync(file)) {
+      return SessionManager.open(file, this.sessionsDir);
+    }
+    const mgr = SessionManager.create(record.directory, this.sessionsDir);
+    const createdFile = mgr.getSessionFile();
+    if (createdFile) record.sessionFile = createdFile;
+    return mgr;
+  }
+
+  allRecords(): SessionRecord[] {
+    return Array.from(this.records.values());
+  }
+
+  getRecord(sessionID: string): SessionRecord | undefined {
+    return this.records.get(sessionID);
+  }
+
+  isSessionBusy(sessionID: string): boolean {
+    return Boolean(this.live.get(sessionID)?.busy);
+  }
+
+  getContextUsage(sessionID: string): ContextUsage | undefined {
+    return this.live.get(sessionID)?.session.getContextUsage();
+  }
+
+  getInbox(sessionID: string): InboxItem[] {
+    return this.inboxes.get(sessionID) ?? [];
+  }
+
+  listInstructions(sessionID: string): Array<{ key: string; content: string }> {
+    const map = this.instructionsBySession.get(sessionID);
+    return map ? Array.from(map.entries()).map(([key, content]) => ({ key, content })) : [];
+  }
+
+  putInstruction(sessionID: string, key: string, content: string): void {
+    const map = this.instructionsBySession.get(sessionID) ?? new Map();
+    map.set(key, content);
+    this.instructionsBySession.set(sessionID, map);
+  }
+
+  deleteInstruction(sessionID: string, key: string): void {
+    this.instructionsBySession.get(sessionID)?.delete(key);
+  }
+
+  async waitForIdle(sessionID: string): Promise<void> {
+    const live = this.live.get(sessionID);
+    if (!live?.busy) return;
+    await new Promise<void>((resolve) => {
+      const set = this.waitResolvers.get(sessionID) ?? new Set();
+      set.add(resolve);
+      this.waitResolvers.set(sessionID, set);
+    });
+  }
+
+  async ensureLiveSession(record: SessionRecord): Promise<LiveSessionEntry> {
+    const existing = this.live.get(record.id);
+    if (existing) return existing;
+
+    const sessionManager = this.openSessionManager(record);
+    const settingsManager = this.deps.inMemorySessions
+      ? SettingsManager.inMemory({ compaction: { enabled: true }, retry: { enabled: true } })
+      : SettingsManager.create(record.directory, this.deps.agentDir);
+
+    const extFactory = this.deps.permissions.createExtensionFactory(
+      record.id,
+      record.directory,
+      () => record.permissions ?? [],
+    );
+
+    const loader = new DefaultResourceLoader({
+      cwd: record.directory,
+      agentDir: this.deps.agentDir,
+      settingsManager,
+      extensionFactories: [extFactory],
+    });
+    await loader.reload();
+
+    let model: Model<Api> | undefined;
+    if (record.model) {
+      model = this.deps.models.resolvePiModel(record.model.providerID, record.model.id) ?? undefined;
+    }
+    if (!model) {
+      model = (await this.deps.models.resolveDefaultPiModel()) ?? undefined;
+      if (model && !record.model) {
+        record.model = { providerID: model.provider, id: model.id };
+      }
+    }
+
+    const createOpts: CreateAgentSessionOptions = {
+      cwd: record.directory,
+      agentDir: this.deps.agentDir,
+      modelRuntime: this.deps.models.modelRuntime,
+      thinkingLevel: normalizeThinkingVariant(record.model?.variant),
+      resourceLoader: loader,
+      sessionManager,
+      settingsManager,
+    };
+    if (model) createOpts.model = model;
+
+    const { session } = await createAgentSession(createOpts);
+
+    const entry: LiveSessionEntry = {
+      session,
+      sessionManager,
+      unsubscribe: () => {},
+      busy: false,
+    };
+
+    entry.unsubscribe = this.deps.events.attachSession(session, {
+      sessionID: record.id,
+      directory: record.directory,
+      getAgent: () => record.agent,
+      getVariant: () => record.model?.variant,
+      onAssistantEnd: (assistantMsg) => {
+        const usageTokens = piUsageToTokens(assistantMsg.usage);
+        record.tokens = {
+          input: record.tokens.input + usageTokens.input,
+          output: record.tokens.output + usageTokens.output,
+          reasoning: record.tokens.reasoning + usageTokens.reasoning,
+          cache: {
+            read: record.tokens.cache.read + usageTokens.cache.read,
+            write: record.tokens.cache.write + usageTokens.cache.write,
+          },
+        };
+        record.cost += assistantMsg.usage?.cost?.total ?? 0;
+        record.time.updated = Date.now();
+        this.persistIndex();
+        this.deps.events.emit(
+          'session.usage.updated',
+          {
+            sessionID: record.id,
+            cost: record.cost,
+            tokens: {
+              input: record.tokens.input,
+              output: record.tokens.output,
+              reasoning: record.tokens.reasoning,
+              cache: { read: record.tokens.cache.read, write: record.tokens.cache.write },
+            },
+          },
+          { directory: record.directory },
+        );
+      },
+      onRunSettled: async (outcome, errorMessage) => {
+        entry.busy = false;
+        record.outcome = outcome;
+        delete record.time.busy;
+        record.time.idle = Date.now();
+        record.time.updated = Date.now();
+        this.persistIndex();
+
+        if (outcome === 'failed' && errorMessage && this.deps.onTurnFailed && record.model) {
+          const fallback = await this.deps.onTurnFailed({
+            sessionID: record.id,
+            directory: record.directory,
+            providerID: record.model.providerID,
+            modelID: record.model.id,
+            errorMessage,
+          }).catch(() => null);
+          if (fallback) await this.switchModel(record.id, fallback);
+        }
+
+        const resolvers = this.waitResolvers.get(record.id);
+        if (resolvers) {
+          for (const resolve of resolvers) resolve();
+          resolvers.clear();
+        }
+        void this.drainNextInbox(record);
+      },
+    });
+
+    this.live.set(record.id, entry);
+    this.persistIndex();
+    return entry;
+  }
+
+  private async drainNextInbox(record: SessionRecord): Promise<void> {
+    const queue = this.inboxes.get(record.id);
+    if (!queue || queue.length === 0) return;
+    const next = queue.shift();
+    if (!next) return;
+
+    this.deps.events.emit(
+      'session.inbox.delivered',
+      { sessionID: record.id, inboxID: next.id },
+      { directory: record.directory, durableSessionID: record.id },
+    );
+
+    const live = await this.ensureLiveSession(record);
+    live.busy = true;
+    record.time.busy = Date.now();
+    record.time.updated = Date.now();
+    if (next.type === 'compaction') {
+      void live.session.compact();
+    } else if (next.type === 'synthetic') {
+      await live.session.sendCustomMessage(
+        {
+          customType: 'openchamber-synthetic',
+          content: asNonEmptyString(next.payload.text) ?? '',
+          display: true,
+        },
+        { triggerTurn: true },
+      );
+    } else {
+      void this.runSessionPrompt(record, live, next.promptText ?? '', next.images);
+    }
+  }
+
+  private async runSessionPrompt(
+    record: SessionRecord,
+    live: LiveSessionEntry,
+    text: string,
+    images?: ImageContent[],
+  ): Promise<void> {
+    try {
+      await live.session.prompt(text, images && images.length > 0 ? { images } : undefined);
+    } catch (error) {
+      live.busy = false;
+      record.outcome = 'failed';
+      delete record.time.busy;
+      record.time.idle = Date.now();
+      this.persistIndex();
+      this.deps.events.emit(
+        'session.execution.failed',
+        {
+          sessionID: record.id,
+          error: {
+            type: 'ProviderError',
+            message: error instanceof Error ? error.message : String(error),
+          },
+        },
+        { directory: record.directory, durableSessionID: record.id },
+      );
+      this.deps.events.emit('session.idle', { sessionID: record.id }, { directory: record.directory });
+    }
+  }
+
+  private buildPromptPayload(record: SessionRecord, body: JsonObject) {
+    return buildPromptPayload(this.instructionsBySession.get(record.id), body);
+  }
+
+  async switchModel(sessionID: string, modelRef: SessionWireModelRef): Promise<boolean> {
+    const record = this.records.get(sessionID);
+    if (!record) return false;
+    record.model = modelRef;
+    record.time.updated = Date.now();
+    this.persistIndex();
+
+    const live = this.live.get(sessionID);
+    if (live) {
+      const piModel = this.deps.models.resolvePiModel(modelRef.providerID, modelRef.id);
+      if (piModel) await live.session.setModel(piModel);
+      live.session.setThinkingLevel(normalizeThinkingVariant(modelRef.variant));
+    }
+
+    const modelPayload: JsonObject = { providerID: modelRef.providerID, id: modelRef.id };
+    if (modelRef.variant) modelPayload.variant = modelRef.variant;
+    this.deps.events.emit(
+      'session.model.selected',
+      { sessionID, model: modelPayload },
+      { directory: record.directory, durableSessionID: sessionID },
+    );
+    return true;
+  }
+
+  readSessionEntries(record: SessionRecord): SessionEntry[] {
+    const live = this.live.get(record.id);
+    if (live) return live.sessionManager.getBranch();
+    if (!this.deps.inMemorySessions && record.sessionFile && fs.existsSync(record.sessionFile)) {
+      return SessionManager.open(record.sessionFile, this.sessionsDir).getBranch();
+    }
+    return [];
+  }
+
+  listProjects(): JsonObject[] {
+    return listSessionProjects(this.deps.defaultDirectory, this.records);
+  }
+
+  computeStats(): JsonObject {
+    return computeSessionStats(this.records, (record) => this.readSessionEntries(record));
+  }
+
+  computeGitDiff(directory: string): Promise<JsonObject[]> {
+    return computeDirectoryGitDiff(directory);
+  }
+
+  async createSession(input: {
+    id?: string;
+    parentID?: string;
+    title?: string;
+    agent?: string;
+    model?: SessionWireModelRef;
+    directory: string;
+    metadata?: JsonObject;
+    permissions?: PermissionRule[];
+  }): Promise<SessionRecord> {
+    const id = input.id && input.id.trim() ? input.id.trim() : nextEngineId('ses');
+    const existing = this.records.get(id);
+    if (existing) return existing;
+
+    const resolvedDir = path.resolve(input.directory);
+    const defaultModel = input.model ?? await (async () => {
+      const piModel = await this.deps.models.resolveDefaultPiModel();
+      return piModel ? { providerID: piModel.provider, id: piModel.id } : undefined;
+    })();
+    const now = Date.now();
+    const record: SessionRecord = {
+      id,
+      projectID: projectIdForDirectory(resolvedDir),
+      directory: resolvedDir,
+      title: input.title ?? 'New Session',
+      agent: input.agent ?? 'build',
+      cost: 0,
+      tokens: { ...ZERO_TOKENS, cache: { ...ZERO_TOKENS.cache } },
+      time: { created: now, updated: now, idle: now },
+    };
+    if (input.parentID) record.parentID = input.parentID;
+    if (defaultModel) record.model = defaultModel;
+    if (input.metadata) record.metadata = input.metadata;
+    if (input.permissions) record.permissions = input.permissions;
+
+    this.records.set(id, record);
+    this.persistIndex();
+    this.deps.events.emit(
+      'session.created',
+      { info: toWireSessionInfo(record) },
+      { directory: record.directory, durableSessionID: id },
+    );
+    return record;
+  }
+
+  async patchSession(
+    record: SessionRecord,
+    patch: {
+      title?: string | undefined;
+      metadata?: JsonObject | undefined;
+      permissions?: PermissionRule[] | undefined;
+      archived?: boolean | undefined;
+    },
+  ): Promise<void> {
+    if (patch.title !== undefined) {
+      record.title = patch.title;
+      this.deps.events.emit('session.renamed', { sessionID: record.id, title: record.title }, {
+        directory: record.directory,
+        durableSessionID: record.id,
+      });
+    }
+    if (patch.metadata !== undefined) {
+      record.metadata = patch.metadata;
+      this.deps.events.emit('session.metadata.updated', { sessionID: record.id, metadata: record.metadata }, {
+        directory: record.directory,
+        durableSessionID: record.id,
+      });
+    }
+    if (patch.permissions !== undefined) {
+      record.permissions = patch.permissions;
+      this.deps.events.emit('session.permissions', {
+        sessionID: record.id,
+        permissions: patch.permissions.map((p) => ({ ...p })),
+      }, { directory: record.directory, durableSessionID: record.id });
+    }
+    if (patch.archived !== undefined) {
+      if (patch.archived) {
+        record.time.archived = Date.now();
+        this.deps.events.emit('session.archived', { sessionID: record.id }, {
+          directory: record.directory,
+          durableSessionID: record.id,
+        });
+      } else {
+        delete record.time.archived;
+        this.deps.events.emit('session.unarchived', { sessionID: record.id }, {
+          directory: record.directory,
+          durableSessionID: record.id,
+        });
+      }
+    }
+    record.time.updated = Date.now();
+    this.persistIndex();
+  }
+
+  async deleteSession(record: SessionRecord): Promise<void> {
+    this.deps.permissions.rejectPendingForSession(record.id);
+    const live = this.live.get(record.id);
+    if (live) {
+      await live.session.abort().catch(() => {});
+      live.unsubscribe();
+      live.session.dispose();
+      this.live.delete(record.id);
+    }
+    if (record.sessionFile && fs.existsSync(record.sessionFile)) {
+      fs.rmSync(record.sessionFile, { force: true });
+    }
+    this.records.delete(record.id);
+    this.inboxes.delete(record.id);
+    this.persistIndex();
+    this.deps.events.emit('session.deleted', { sessionID: record.id }, {
+      directory: record.directory,
+      durableSessionID: record.id,
+    });
+  }
+
+  moveSession(record: SessionRecord, nextDir: string): void {
+    record.directory = path.resolve(nextDir);
+    record.projectID = projectIdForDirectory(record.directory);
+    record.time.updated = Date.now();
+    this.persistIndex();
+    this.deps.events.emit('session.moved', { sessionID: record.id, directory: record.directory }, {
+      directory: record.directory,
+      durableSessionID: record.id,
+    });
+  }
+
+  switchAgent(record: SessionRecord, agent: string): void {
+    record.agent = agent;
+    record.time.updated = Date.now();
+    this.persistIndex();
+    this.live.get(record.id)?.sessionManager.appendCustomEntry('openchamber-agent', { agent });
+    this.deps.events.emit('session.agent.selected', { sessionID: record.id, agent }, {
+      directory: record.directory,
+      durableSessionID: record.id,
+    });
+  }
+
+  async forkSession(record: SessionRecord, beforeID?: string): Promise<SessionRecord> {
+    const entries = this.readSessionEntries(record);
+    const createOpts: Parameters<PiSessionRuntime['createSession']>[0] = {
+      parentID: record.id,
+      title: `${record.title} (Fork)`,
+      agent: record.agent,
+      directory: record.directory,
+    };
+    if (record.model) createOpts.model = record.model;
+    if (record.permissions) createOpts.permissions = record.permissions;
+    const forked = await this.createSession(createOpts);
+    if (beforeID) {
+      forked.fork = { sessionID: record.id, boundary: { messageID: beforeID } };
+    }
+    if (!this.deps.inMemorySessions && entries.length > 0) {
+      const mgr = this.openSessionManager(forked);
+      for (const item of entries) {
+        if (beforeID && item.id === beforeID) break;
+        if (item.type === 'message' && item.message.role !== 'branchSummary' && item.message.role !== 'compactionSummary') {
+          mgr.appendMessage(item.message);
+        }
+      }
+    }
+    this.persistIndex();
+    this.deps.events.emit('session.forked', { info: toWireSessionInfo(forked) }, {
+      directory: forked.directory,
+      durableSessionID: forked.id,
+    });
+    return forked;
+  }
+
+  async enqueueOrRunPrompt(record: SessionRecord, body: JsonObject): Promise<InboxItem> {
+    const id = asNonEmptyString(body.id) ?? nextEngineId('msg');
+    const delivery = body.delivery === 'steer' ? 'steer' : 'queue';
+    const { promptText, images, userPayload } = this.buildPromptPayload(record, body);
+    const inboxItem: InboxItem = {
+      id,
+      sessionID: record.id,
+      time: { created: Date.now() },
+      type: 'user',
+      payload: userPayload,
+      delivery,
+      images,
+      promptText,
+    };
+
+    const live = await this.ensureLiveSession(record);
+    if (live.busy) {
+      if (delivery === 'steer') {
+        await live.session.steer(promptText, images.length > 0 ? images : undefined);
+      } else {
+        const list = this.inboxes.get(record.id) ?? [];
+        list.push(inboxItem);
+        this.inboxes.set(record.id, list);
+        this.deps.events.emit('session.inbox.enqueued', {
+          item: {
+            id: inboxItem.id,
+            sessionID: inboxItem.sessionID,
+            time: inboxItem.time,
+            type: inboxItem.type,
+            payload: inboxItem.payload,
+            delivery: inboxItem.delivery,
+          },
+        }, { directory: record.directory, durableSessionID: record.id });
+      }
+    } else {
+      live.busy = true;
+      record.time.busy = Date.now();
+      record.time.updated = Date.now();
+      this.persistIndex();
+      void this.runSessionPrompt(record, live, promptText, images);
+    }
+    return inboxItem;
+  }
+
+  async enqueueOrRunSynthetic(record: SessionRecord, body: JsonObject): Promise<InboxItem> {
+    const id = asNonEmptyString(body.id) ?? nextEngineId('msg');
+    const text = asNonEmptyString(body.text) ?? '';
+    const delivery = body.delivery === 'steer' ? 'steer' : 'queue';
+    const synthPayload: JsonObject = { text };
+    const desc = asNonEmptyString(body.description);
+    if (desc) synthPayload.description = desc;
+    const inboxItem: InboxItem = {
+      id,
+      sessionID: record.id,
+      time: { created: Date.now() },
+      type: 'synthetic',
+      payload: synthPayload,
+      delivery,
+    };
+    const live = await this.ensureLiveSession(record);
+    if (live.busy && delivery === 'queue') {
+      const list = this.inboxes.get(record.id) ?? [];
+      list.push(inboxItem);
+      this.inboxes.set(record.id, list);
+    } else {
+      await live.session.sendCustomMessage(
+        { customType: 'openchamber-synthetic', content: text, display: true },
+        { triggerTurn: true },
+      );
+    }
+    return inboxItem;
+  }
+
+  async runSessionShell(record: SessionRecord, command: string, requestedId?: string): Promise<void> {
+    const shellID = requestedId ?? nextEngineId('sh');
+    const live = await this.ensureLiveSession(record);
+    this.deps.events.emit('session.shell.started', {
+      sessionID: record.id,
+      shellID,
+      command,
+    }, { directory: record.directory, durableSessionID: record.id });
+    void live.session.executeBash(command).then((result) => {
+      this.deps.events.emit('session.shell.ended', {
+        sessionID: record.id,
+        shellID,
+        status: result.cancelled ? 'killed' : 'exited',
+        exit: result.exitCode,
+      }, { directory: record.directory, durableSessionID: record.id });
+    });
+  }
+
+  async interruptSession(record: SessionRecord): Promise<boolean> {
+    this.deps.permissions.rejectPendingForSession(record.id);
+    const live = this.live.get(record.id);
+    let interrupted = false;
+    if (live) {
+      interrupted = live.busy || live.session.isStreaming;
+      await live.session.abort().catch(() => {});
+      live.busy = false;
+    }
+    delete record.time.busy;
+    record.time.idle = Date.now();
+    this.persistIndex();
+    return interrupted;
+  }
+
+  markViewed(record: SessionRecord): void {
+    record.time.viewed = Date.now();
+    this.persistIndex();
+    this.deps.events.emit('session.viewed', { sessionID: record.id, at: record.time.viewed }, {
+      directory: record.directory,
+      durableSessionID: record.id,
+    });
+  }
+
+  async generateWithSessionContext(record: SessionRecord, prompt: string): Promise<{ text: string }> {
+    const projectOpts: Parameters<typeof projectEntriesToWireMessages>[0] = {
+      entries: this.readSessionEntries(record),
+      defaultAgent: record.agent,
+      blobStore: this.deps.blobStore,
+    };
+    if (record.model) projectOpts.defaultModel = record.model;
+    const transcript = formatProjectedTranscript(projectEntriesToWireMessages(projectOpts));
+    const combinedPrompt = transcript ? `${transcript}\n\n${prompt}` : prompt;
+    return this.deps.models.generateText({
+      prompt: combinedPrompt,
+      model: record.model ?? null,
+    });
+  }
+
+  stageRevert(record: SessionRecord, messageID: string): void {
+    record.revert = { messageID, files: [] };
+    this.persistIndex();
+    this.deps.events.emit('session.revert.staged', { sessionID: record.id, messageID }, {
+      directory: record.directory,
+      durableSessionID: record.id,
+    });
+  }
+
+  clearRevert(record: SessionRecord): void {
+    delete record.revert;
+    this.persistIndex();
+    this.deps.events.emit('session.revert.cleared', { sessionID: record.id }, {
+      directory: record.directory,
+      durableSessionID: record.id,
+    });
+  }
+
+  commitRevert(record: SessionRecord): void {
+    const revertTarget = record.revert?.messageID;
+    if (!revertTarget) return;
+    const live = this.live.get(record.id);
+    const mgr = live?.sessionManager ?? this.openSessionManager(record);
+    const branch = mgr.getBranch();
+    const targetIdx = branch.findIndex((e) => e.id === revertTarget);
+    if (targetIdx > 0) {
+      const parentEntry = branch[targetIdx - 1];
+      if (parentEntry) mgr.branch(parentEntry.id);
+    } else if (targetIdx === 0) {
+      mgr.resetLeaf();
+    }
+    delete record.revert;
+    this.persistIndex();
+    this.deps.events.emit('session.revert.committed', { sessionID: record.id }, {
+      directory: record.directory,
+      durableSessionID: record.id,
+    });
+  }
+
+  cancelInboxItem(record: SessionRecord, inboxID: string): boolean {
+    const list = this.inboxes.get(record.id) ?? [];
+    const idx = list.findIndex((i) => i.id === inboxID);
+    if (idx === -1) return false;
+    list.splice(idx, 1);
+    this.deps.events.emit('session.inbox.cancelled', { sessionID: record.id, inboxID }, {
+      directory: record.directory,
+      durableSessionID: record.id,
+    });
+    return true;
+  }
+
+  updateInboxDelivery(record: SessionRecord, inboxID: string, delivery: 'steer' | 'queue'): boolean {
+    const list = this.inboxes.get(record.id) ?? [];
+    const target = list.find((i) => i.id === inboxID);
+    if (!target) return false;
+    target.delivery = delivery;
+    this.deps.events.emit('session.inbox.delivery.changed', {
+      sessionID: record.id,
+      inboxID,
+      delivery,
+    }, { directory: record.directory, durableSessionID: record.id });
+    return true;
+  }
+
+  handleRequest(req: Request, res: Response, pathname: string): Promise<boolean> {
+    return handleSessionHttpRequest(this, req, res, pathname);
+  }
+
+  async dispose(): Promise<void> {
+    for (const entry of this.live.values()) {
+      await entry.session.abort().catch(() => {});
+      entry.unsubscribe();
+      entry.session.dispose();
+    }
+    this.live.clear();
+  }
+}

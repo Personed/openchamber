@@ -90,6 +90,15 @@ export function checkServerIncrementally(dir, root, compiler, config) {
 // These two configs use file-local rules. Ask oxlint itself which files the
 // current ignore rules select. Only silent files can skip the next invocation:
 // recheck warnings so locations, messages and removals always come from oxlint.
+function resolveExecutablePath(command) {
+  if (path.isAbsolute(command) || command.includes(path.sep)) return command;
+  for (const dir of (process.env.PATH ?? '').split(path.delimiter).filter(Boolean)) {
+    const candidate = path.join(dir, command);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return command;
+}
+
 function lintKey(root, cwd, bun, config) {
   const modules = path.join(root, 'node_modules');
   const oxlint = fs.realpathSync(path.join(modules, 'oxlint'));
@@ -99,7 +108,7 @@ function lintKey(root, cwd, bun, config) {
     .flatMap((name) => fs.readdirSync(path.join(installed, name)).filter((file) => file.endsWith('.node')).map((file) => path.join(installed, name, file)));
   if (!bindings.length) throw new Error('Unknown linter binary');
   if (fs.existsSync(path.join(cwd, 'node_modules/.bin/oxlint'))) throw new Error('Workspace linter override');
-  const files = [bun, process.execPath, import.meta.filename, config, ...bindings, path.join(root, 'bun.lock'),
+  const files = [resolveExecutablePath(bun), process.execPath, import.meta.filename, config, ...bindings, path.join(root, 'bun.lock'),
     path.join(cwd, 'package.json'), path.join(oxlint, 'package.json'),
     path.join(root, 'package.json'), path.join(modules, '.bin/oxlint'), path.join(modules, '@oxlint/plugins/index.cjs'),
     path.join(modules, '@oxlint/plugins/index.js'), path.join(modules, '@oxlint/plugins/package.json')];

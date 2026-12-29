@@ -2,8 +2,5 @@
   "name": "openchamber-vertra-runtime",
   "version": "2.13.1",
   "private": true,
-  "workspaces": ["web", "sdk"],
-  "dependencies": {
-    "@opencode/cli-linux-x64-baseline": "2.6.7"
-  }
+  "workspaces": ["web", "sdk"]
 }

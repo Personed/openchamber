@@ -21,7 +21,9 @@ export function assertServerProgramBoundary(root = webRoot) {
   const escaped = result.stdout.split(/\r?\n/)
     .filter((file) => file && !/\.d\.[cm]?ts$/i.test(file))
     .filter((file) => {
-      const relative = path.relative(canonicalRoot, fs.realpathSync(file));
+      const real = fs.realpathSync(file);
+      if (real.split(path.sep).includes('node_modules')) return false;
+      const relative = path.relative(canonicalRoot, real);
       return relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
     })
     .map((file) => file.replaceAll('\\', '/'));

@@ -24,6 +24,7 @@ import { createOpenCodeEnvRuntime } from '../../web/server/lib/opencode/env-runt
 import { resolveServiceCliBinary } from '../../web/server/lib/opencode/shared-service.js';
 import { connectSharedOpenCodeService, type SharedOpenCodeConnection } from './sharedOpenCodeService';
 import { readOpenChamberSettings, readPinnedOpencodeBinary, resolveOpencodeCliPath, stripWrappingQuotes, validateConfiguredOpencodeBinaryForManagedStart } from './opencodeCliSettings';
+import { startManagedPiEngine, type VsCodePiEngineInstance } from './pi-engine-loader';
 
 const t = vscode.l10n.t;
 
@@ -43,6 +44,7 @@ export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'er
 
 type OpenCodeDebugInfo = {
   mode: 'managed' | 'external' | 'shared';
+  engine?: 'pi' | 'opencode';
   status: ConnectionStatus;
   lastError?: string;
   workingDirectory: string;
@@ -209,7 +211,9 @@ export function createOpenCodeManager(
   context: Pick<vscode.ExtensionContext, 'globalStorageUri' | 'extensionMode' | 'extensionPath'>,
 ): OpenCodeManager {
   let server: Awaited<ReturnType<typeof spawnManagedOpenCodeServer>> | null = null;
+  let piServer: VsCodePiEngineInstance | null = null;
   let serverEnv: NodeJS.ProcessEnv | null = null;
+  const useLegacyManagedCli = Boolean(process.env.OPENCHAMBER_RESTART_TEST_DIR);
   let startupAbort: AbortController | null = null;
   let lifecycleRevision = 0;
   let reapedOrphansOnce = false;
@@ -274,6 +278,7 @@ export function createOpenCodeManager(
       return configuredApiUrl.replace(/\/+$/, '');
     }
     if (mode === 'shared') return sharedConnection?.url ?? null;
+    if (piServer) return piServer.url.replace(/\/+$/, '');
     if (server?.exited) return null;
     if (managedApiUrlOverride) {
       return managedApiUrlOverride.replace(/\/+$/, '');
@@ -364,12 +369,13 @@ export function createOpenCodeManager(
       return getOpenCodeAuthHeaders();
     };
     const running = server;
+    const runningPi = piServer;
     const probe = mode === 'shared' ? connectSharedService(controller.signal)
       : probeExternalOpenCode(managedApiUrlOverride ?? configuredApiUrl, getOpenCodeAuthHeaders(), controller.signal, refreshServiceAuth)
       .then((detectedVersion) => {
-        if (controller.signal.aborted || server !== running || running?.exited) return false;
+        if (controller.signal.aborted || server !== running || running?.exited || piServer !== runningPi) return false;
         version = detectedVersion;
-        if (detectedVersion && isSupportedOpenCodeVersion(detectedVersion)) setStatus('connected');
+        if (detectedVersion && (runningPi !== null || isSupportedOpenCodeVersion(detectedVersion))) setStatus('connected');
         else setStatus('error', detectedVersion ? t('OpenChamber: OpenCode is not ready') : undefined);
         return detectedVersion !== null;
       });
@@ -419,14 +425,14 @@ export function createOpenCodeManager(
       return;
     }
 
-    if (server && !server.exited) {
+    if (piServer || (server && !server.exited)) {
       await probeHealth();
       return;
     }
 
     const startup = new AbortController();
     startupAbort = startup;
-    if (server) await stopInternal();
+    if (piServer || server) await stopInternal();
 
     if (mode === 'shared') {
       try {
@@ -434,6 +440,27 @@ export function createOpenCodeManager(
       } finally {
         if (startupAbort === startup) startupAbort = null;
       }
+      return;
+    }
+
+    if (mode === 'managed' && !useLegacyManagedCli) {
+      setStatus('connecting');
+      cliMissing = false; cliPath = null; detectedPort = null; lastExitCode = null; managedApiUrlOverride = null;
+      try {
+        const started = await startManagedPiEngine({
+          extensionPath: context.extensionPath, workingDirectory,
+          serverWorkingDirectory: serverWorkingDirectory(),
+          password: await ensureManagedOpenCodeServerPassword(),
+          signal: startup.signal,
+        });
+        piServer = started.instance; managedApiUrlOverride = started.instance.url; detectedPort = started.instance.port;
+        version = started.version; lastReadyElapsedMs = Math.max(0, Date.now() - (lastStartAt ?? Date.now())); lastReadyAttempts = 1;
+        setStatus('connected');
+      } catch (err) {
+        await piServer?.stop().catch(() => {}); piServer = null;
+        if (startup.signal.aborted) { setStatus('disconnected'); return; }
+        setStatus('error', t('Failed to start OpenCode: {0}', err instanceof Error ? err.message : String(err)));
+      } finally { if (startupAbort === startup) startupAbort = null; }
       return;
     }
 
@@ -536,6 +563,10 @@ export function createOpenCodeManager(
   async function stopInternal(): Promise<void> {
     externalProbe?.controller.abort();
     externalProbe = null;
+    if (piServer) {
+      await piServer.stop().catch(() => {});
+      piServer = null;
+    }
     if (server) {
       await server.close();
       server = null;
@@ -623,6 +654,16 @@ export function createOpenCodeManager(
     restart,
     probeHealth,
     getCompatibility: async () => {
+      if (mode === 'managed' && !useLegacyManagedCli) {
+        return {
+          state: 'compatible',
+          version: version ?? '1.12.0',
+          installation: 'bundled',
+          binary: null,
+          minimumVersion: version ?? '1.12.0',
+          canInstall: false,
+        };
+      }
       if (mode !== 'managed') {
         await probeHealth();
         return describeOpenCodeCompatibility(version, 'external', false);
@@ -632,6 +673,9 @@ export function createOpenCodeManager(
       return describeOpenCodeCompatibility(detected, 'managed', supportsOpenCodeV2Install() && !readPinnedOpencodeBinary(), binary || null);
     },
     installV2: () => {
+      if (mode === 'managed' && !useLegacyManagedCli) {
+        return Promise.reject(new Error('Automatic OpenCode v2 installation is unavailable for this runtime.'));
+      }
       if (installInFlight) return installInFlight;
       const revision = lifecycleRevision;
       installInFlight = enqueueOperation(async () => {
@@ -662,7 +706,7 @@ export function createOpenCodeManager(
       return installInFlight;
     },
     upgradeCli: () => enqueueOperation(async () => {
-      if (mode !== 'managed') {
+      if (mode !== 'managed' || !useLegacyManagedCli) {
         throw new Error('This OpenCode runtime cannot be upgraded by OpenChamber.');
       }
       const binary = cliPath || resolveOpencodeCliPath();
@@ -695,12 +739,14 @@ export function createOpenCodeManager(
     getOpenCodeAuthHeaders,
     getManagedLaunchEnvironment: () => (server ? serverEnv : null),
     getWorkingDirectory: () => workingDirectory,
-    isCliAvailable: () => !cliMissing || Boolean(cliPath || resolveOpencodeCliPath()),
+    isCliAvailable: () => (mode === 'managed' && !useLegacyManagedCli) || !cliMissing || Boolean(cliPath || resolveOpencodeCliPath()),
     getDebugInfo: () => {
       const secureConnection = Boolean(getOpenCodeAuthHeaders().Authorization);
-      const detectedCliPath = cliPath || resolveOpencodeCliPath();
+      const isBuiltinPi = mode === 'managed' && !useLegacyManagedCli;
+      const detectedCliPath = isBuiltinPi ? null : (cliPath || resolveOpencodeCliPath());
       return {
         mode,
+        engine: isBuiltinPi ? 'pi' : 'opencode',
         status,
         lastError,
         workingDirectory,

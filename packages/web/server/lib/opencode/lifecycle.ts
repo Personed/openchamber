@@ -1,4 +1,4 @@
-import { readOpenCodeInfo, readExternalOpenCodeVersion, isSupportedOpenCodeVersion, requireOpenCodeV2, UnsupportedOpenCodeVersionError } from './compatibility.js';
+import { readOpenCodeInfo, readExternalOpenCodeVersion, isSupportedOpenCodeVersion, isSupportedEngineInfo, requireOpenCodeV2, UnsupportedOpenCodeVersionError } from './compatibility.js';
 import { spawn } from 'node:child_process';
 import { createDefaultDirectory } from './default-directory.js';
 import { readManagedLaunch, readManagedPreflight, sharesLocalFilesystem } from './lifecycle-filesystem.js';
@@ -587,7 +587,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
         signal: controller.signal,
       });
       const info = await Promise.race([readOpenCodeInfo(response), aborted]);
-      return !controller.signal.aborted && info !== null && isSupportedOpenCodeVersion(info.version);
+      return !controller.signal.aborted && isSupportedEngineInfo(info);
     } catch {
       return false;
     } finally {
@@ -971,7 +971,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
 
         const info = await readOpenCodeInfo(response);
         if (!info) throw new Error('The server did not identify itself as OpenCode 2.x. OpenChamber requires OpenCode 2.x; if the server runs an older OpenCode, upgrade it.');
-        if (!isSupportedOpenCodeVersion(info.version)) throw new UnsupportedOpenCodeVersionError(info.version);
+        if (!isSupportedEngineInfo(info)) throw new UnsupportedOpenCodeVersionError(info.version);
         state.isOpenCodeReady = true;
         state.lastOpenCodeError = null;
         return;

@@ -30,8 +30,6 @@
         "aarch64-darwin"
       ];
       version = (builtins.fromJSON (builtins.readFile ./package.json)).version;
-      opencodeCliVersion =
-        (builtins.fromJSON (builtins.readFile ./packages/electron/package.json)).devDependencies."@opencode/server";
       opencodeTag =
         ((builtins.fromJSON (builtins.readFile ./flake.lock)).nodes.opencode).original.ref or "no-tag";
     in
@@ -61,9 +59,7 @@
             pkgs.${"electron_${electronMajor}"}
               or (throw "packages/electron pins electron ${electronSpec}, but nixpkgs has no electron_${electronMajor}. Pin an older electron in packages/electron or wait for nixpkgs-unstable to carry the major.");
           opencode-cli =
-            nixpkgs.lib.throwIf (opencodeTag != "v${opencodeCliVersion}")
-              "flake pins opencode ${opencodeTag}, but packages/electron pins @opencode/server ${opencodeCliVersion}; update the opencode input URL and run nix flake update opencode"
-              (
+            (
                 (pkgs.callPackage "${opencode}/nix/opencode.nix" {
                   node_modules = pkgs.callPackage "${opencode}/nix/node_modules.nix" {
                     rev = opencode.rev or "dirty";

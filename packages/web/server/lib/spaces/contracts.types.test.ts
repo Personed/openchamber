@@ -22,7 +22,7 @@ describe('space boundary types', () => {
 
   it('keeps version values that the coercing pattern accepts', () => {
     const version = ['1.2.3'];
-    const source = createRegistryToolsSource({ webVersion: version, openCodeVersion: '2.3.0' });
+    const source = createRegistryToolsSource({ webVersion: version, piVersion: '1.12.0' });
     expect(source.canonical.packages['@openchamber/web']).toBe(version);
     expectTypeOf(source.canonical.packages['@openchamber/web']).toBeUnknown();
     expectTypeOf<ReturnType<typeof readHostToolVersions>['webVersion']>().toBeUnknown();

@@ -238,10 +238,9 @@ runtime's exported contracts.
 A turn's retry resolves the session's model again. A compaction summary is
 built once and keeps its model, so moving the session and retrying at once
 sends the refused model again, up to OpenCode's ten retries, and can take the
-session off a model that still works. OpenCode gives the `session.retry` hook
-the session's agent and the failed model, but not which of the two it was, so
-the bundled server adds the kind (`../../../opencode-server/DOCUMENTATION.md`,
-*Why the retry hook gets the request kind*).
+session off a model that still works. External OpenCode gives the `session.retry` hook
+the session's agent and the failed model, while the built-in Pi engine reports
+retry kind directly (`../../pi-engine/DOCUMENTATION.md`).
 
 Comparing the failed model with the `compaction` agent's was rejected: a router
 (GitHub Copilot's `auto`) can run a turn on that same model, and the turn must

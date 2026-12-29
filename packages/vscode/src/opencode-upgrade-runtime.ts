@@ -5,7 +5,7 @@ import { resolveNpmRegistryRequest } from '../../web/server/lib/npm/npm-registry
 type UpgradeCapability = {
   supported: boolean;
   manager: 'opencode' | 'external' | 'openchamber' | 'administrator' | null;
-  reason: 'external' | 'unavailable' | 'policy' | null;
+  reason: 'external' | 'unavailable' | 'policy' | 'bundled' | null;
 };
 
 export type OpenCodeUpgradeManager = {
@@ -47,7 +47,8 @@ const getCapability = (manager?: OpenCodeUpgradeManager): UpgradeCapability => {
   if (!manager) return { supported: false, manager: null, reason: 'unavailable' };
   if (manager.getDebugInfo().mode !== 'managed') return { supported: false, manager: 'external', reason: 'external' };
   if (readEnterprisePolicy().opencodeBinary) return { supported: false, manager: 'administrator', reason: 'policy' };
-  if (!manager.getApiUrl() || !manager.getDebugInfo().cliPath) return { supported: false, manager: null, reason: 'unavailable' };
+  if (!manager.getApiUrl()) return { supported: false, manager: null, reason: 'unavailable' };
+  if (!manager.getDebugInfo().cliPath) return { supported: false, manager: 'openchamber', reason: 'bundled' };
   return { supported: true, manager: 'opencode', reason: null };
 };
 
@@ -76,16 +77,23 @@ export const getOpenCodeUpgradeStatus = async (manager?: OpenCodeUpgradeManager)
   const apiUrl = getApiUrl(manager);
   if (!apiUrl || !manager) return { available: false, currentVersion: null, latestVersion: null, upgrade };
   try {
-    const [healthResponse, latestVersion] = await Promise.all([
-      fetch(new URL('/api/info', apiUrl).toString(), { method: 'GET', headers: { Accept: 'application/json', ...manager.getOpenCodeAuthHeaders() } }),
-      fetchLatestVersion(),
-    ]);
-    const health = await healthResponse.json().catch(() => null) as { version?: unknown; error?: unknown } | null;
+    const healthResponse = await fetch(new URL('/api/info', apiUrl).toString(), { method: 'GET', headers: { Accept: 'application/json', ...manager.getOpenCodeAuthHeaders() } });
+    const health = await healthResponse.json().catch(() => null) as { version?: unknown; engine?: unknown; error?: unknown } | null;
     if (!healthResponse.ok) {
       const error = typeof health?.error === 'string' ? health.error : healthResponse.statusText || 'Failed to read OpenCode version';
       return { available: null, error, upgrade };
     }
     const currentVersion = typeof health?.version === 'string' && health.version.trim() ? health.version.trim().replace(/^v/, '') : null;
+    if (health?.engine === 'pi') {
+      return {
+        available: false,
+        currentVersion,
+        latestVersion: currentVersion,
+        engine: 'pi',
+        upgrade: { supported: false, manager: 'openchamber', reason: 'bundled' },
+      };
+    }
+    const latestVersion = await fetchLatestVersion();
     if (upgrade.reason === 'policy') return { available: false, currentVersion, latestVersion, upgrade };
     return { available: currentVersion ? compareVersions(latestVersion, currentVersion) > 0 : null, currentVersion, latestVersion, upgrade };
   } catch (error) {

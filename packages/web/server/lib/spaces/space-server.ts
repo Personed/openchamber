@@ -27,8 +27,6 @@ import {
   SPACE_SERVER_PORT,
   SPACE_TOKEN_DIRECTORY,
   SPACE_TOKEN_PATH,
-  TOOLS_PLUGIN_PATH,
-  spaceWorkPath,
 } from './layout.js';
 
 const REQUEST_SECONDS = 20;
@@ -56,8 +54,6 @@ const writeSettingScript = (filePath: string) => [
 const WRITE_IDLE_STOP_SCRIPT = writeSettingScript(SPACE_IDLE_STOP_PATH);
 const WRITE_PERMISSION_DEFAULT_SCRIPT = writeSettingScript(SPACE_PERMISSION_DEFAULT_PATH);
 const WRITE_USER_TASK_TITLE_SCRIPT = writeSettingScript(SPACE_USER_TASK_TITLE_PATH);
-
-const LINK_PLUGIN_SCRIPT = `${IMAGE_ONLY_PATH} mkdir -p "$1/node_modules/@opencode" && ln -sfn "$2" "$1/node_modules/@opencode/plugin"`;
 
 const pause = (milliseconds: number) => new Promise<void>((resolve) => { setTimeout(resolve, milliseconds); });
 
@@ -126,8 +122,6 @@ export function createSpaceServerChannel({ exec, wait = pause, now = Date.now }:
     return token;
   };
 
-  const linkPlugin = (spaceId: string) => runFixedScript(spaceId, [IMAGE_SH, '-c', LINK_PLUGIN_SCRIPT, 'sh', spaceWorkPath(spaceId), TOOLS_PLUGIN_PATH], '', 'link the OpenCode plugin');
-
   const request = async (spaceId: string, { method = 'GET', path, headers = {}, body = null, timeoutSeconds = REQUEST_SECONDS }: SpaceServerRequest) => {
     const config = buildCurlConfig({ url: `http://${SPACE_SERVER_HOST}:${SPACE_SERVER_PORT}${path}`, method, headers, body });
     let result;
@@ -181,5 +175,5 @@ export function createSpaceServerChannel({ exec, wait = pause, now = Date.now }:
     );
   };
 
-  return { writeToken, writeIdleStop, writePermissionDefault, writeUserTaskTitle, readToken, linkPlugin, request, waitUntilReady };
+  return { writeToken, writeIdleStop, writePermissionDefault, writeUserTaskTitle, readToken, request, waitUntilReady };
 }

@@ -115,12 +115,9 @@ maintainer's own app and dev shell, on the same machine.
   `desktopUiPassword`, when the run needs the saved projects or hosts. A shell
   inside the desktop app inherits its `OPENCHAMBER_*` variables (UI password,
   dist dir, agent-tool URL and token) and `OPENCODE_PASSWORD`: start copies
-  with `env -i HOME USER PATH SHELL TMPDIR` or unset them first. When
-  `~/.opencode/bin/opencode` lags the version the repo needs, run the OpenCode
-  the desktop bundles instead: `bun run --cwd packages/electron prepare:opencode-server`,
-  then `OPENCHAMBER_BUNDLED_OPENCODE_SERVER_DIR=$PWD/packages/electron/resources/opencode-server`
-  for a server started from `packages/web/server` (the CLI's `serve` still needs a real
-  CLI in `OPENCODE_BINARY`).
+  with `env -i HOME USER PATH SHELL TMPDIR` or unset them first. By default,
+  OpenChamber servers started from `packages/web/server` or CLI `serve` run the
+  built-in Pi engine in-process with no external `opencode` binary required.
 - **Dev server:** from the repo root, after the env is clean,
   `OPENCHAMBER_DATA_DIR=<scratch>/oc-data OPENCHAMBER_HMR_UI_PORT=5391 OPENCHAMBER_HMR_API_PORT=3991 bun run dev`
   in the background; the UI is at `http://127.0.0.1:5391/`. It runs React

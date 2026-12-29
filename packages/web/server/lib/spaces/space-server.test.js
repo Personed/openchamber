@@ -117,18 +117,6 @@ describe('space server channel: default permission mode', () => {
   });
 });
 
-describe('space server channel: plugin link', () => {
-  it('links only the plugin package, above every project of the space', async () => {
-    const { channel, calls } = channelWith(ok());
-    await channel.linkPlugin(ID);
-
-    expect(calls[0].argv).toEqual([
-      '/bin/sh', '-c', 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; mkdir -p "$1/node_modules/@opencode" && ln -sfn "$2" "$1/node_modules/@opencode/plugin"',
-      'sh', `/spaces/${ID}`, '/opt/openchamber-tools/node_modules/@opencode/plugin',
-    ]);
-  });
-});
-
 describe('space server channel: request', () => {
   it('puts the whole request into a curl config on stdin, so nothing of it is in an argument', async () => {
     const { channel, calls } = channelWith(ok(http(200, '{"authenticated":true}', ['Set-Cookie: a=1; Path=/', 'Set-Cookie: b=2'])));
