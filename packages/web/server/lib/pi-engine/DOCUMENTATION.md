@@ -20,6 +20,7 @@ In-process agent runtime backed by `@earendil-works/pi-coding-agent`, `@earendil
 - `execute-tool.ts` — `runExecuteScript` implementing the `execute` code-mode tool with `tools.*` and `tools.opencode.worktree_list`.
 - `patch-tool.ts` — `patch` tool applying unified/context patches inside the session workspace.
 - `subagent-tool.ts` — `subagent` tool spawning child Pi sessions and streaming progress.
+- `webfetch-tool.ts` — `webfetch` tool fetching an http(s) URL as markdown (default), plain text, or raw HTML, with timeout and response-size caps; permission rules gate it by URL through `permissions-and-forms.ts`.
 - `server.ts` — `startPiEngineServer` composing the Express router on `127.0.0.1:0`.
 
 ## OpenCode 2 wire compatibility

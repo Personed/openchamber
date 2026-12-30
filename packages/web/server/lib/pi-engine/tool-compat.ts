@@ -9,6 +9,7 @@ import { isBoolean, isRecord, isString } from '../shared/object-guards.js';
 import { createPatchToolDefinition } from './patch-tool.js';
 import type { ShellJobsRuntime } from './shell-jobs.js';
 import { createSubagentToolDefinition, type SubagentToolRunner } from './subagent-tool.js';
+import { createWebFetchToolDefinition } from './webfetch-tool.js';
 
 type CustomToolEntry = NonNullable<CreateAgentSessionOptions['customTools']>[number];
 
@@ -141,6 +142,7 @@ export const createPiCompatTools = (
       : aliasHeadlessTool('shell', createBashToolDefinition(opts.cwd)),
     aliasHeadlessTool('glob', createFindToolDefinition(opts.cwd)),
     createPatchToolDefinition(opts.cwd),
+    createWebFetchToolDefinition(),
   ];
   if (opts.subagentRunner && opts.sessionID) {
     tools.push(createSubagentToolDefinition(opts.sessionID, opts.directory ?? opts.cwd, opts.subagentRunner));
