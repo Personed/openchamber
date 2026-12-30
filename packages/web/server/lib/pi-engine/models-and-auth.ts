@@ -121,6 +121,7 @@ export class PiModelsAndAuthRuntime {
   private readonly events: PiEventHub;
   private readonly runtimeApiKeys = new Map<string, string>();
   private readonly oauthAttempts = new Map<string, OAuthAttemptState>();
+  private configuredDefaultModel: { providerID: string; id: string } | null = null;
 
   private constructor(
     agentDir: string,
@@ -168,6 +169,16 @@ export class PiModelsAndAuthRuntime {
     const mergedProviders: Record<string, JsonObject> = {};
 
     const collectProviders = (configObj: JsonObject): void => {
+      const modelStr = asNonEmptyString(configObj.model);
+      if (modelStr) {
+        const slash = modelStr.indexOf('/');
+        if (slash > 0 && slash < modelStr.length - 1) {
+          this.configuredDefaultModel = {
+            providerID: modelStr.slice(0, slash),
+            id: modelStr.slice(slash + 1),
+          };
+        }
+      }
       for (const sectionKey of ['provider', 'providers'] as const) {
         const section = configObj[sectionKey];
         if (!isRecord(section)) continue;
@@ -489,6 +500,15 @@ export class PiModelsAndAuthRuntime {
     configuredProviders: Set<string>,
   ): Promise<AnyModel | null> {
     const all = this.modelRuntime.getModels();
+    if (this.configuredDefaultModel) {
+      const configured = all.find(
+        (model) =>
+          model.provider === this.configuredDefaultModel?.providerID
+          && model.id === this.configuredDefaultModel?.id,
+      );
+      if (configured) return configured;
+    }
+
     const preferredOpenCode = all.find(
       (model) => model.provider === 'opencode' && model.id === 'big-pickle',
     );

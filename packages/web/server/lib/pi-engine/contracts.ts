@@ -136,7 +136,7 @@ export interface SessionRecord {
   parentID?: string;
   fork?: {
     sessionID: string;
-    boundary: {
+    boundary?: {
       messageID: string;
     };
   };
@@ -200,10 +200,11 @@ export const toWireSessionInfo = (record: SessionRecord): JsonObject => {
 
   if (record.parentID) info.parentID = record.parentID;
   if (record.fork) {
-    info.fork = {
-      sessionID: record.fork.sessionID,
-      boundary: { messageID: record.fork.boundary.messageID },
-    };
+    const forkObj: JsonObject = { sessionID: record.fork.sessionID };
+    if (record.fork.boundary) {
+      forkObj.boundary = { messageID: record.fork.boundary.messageID };
+    }
+    info.fork = forkObj;
   }
   if (record.subpath) info.subpath = record.subpath;
   if (record.model) {

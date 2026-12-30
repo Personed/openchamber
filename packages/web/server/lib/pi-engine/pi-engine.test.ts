@@ -420,7 +420,9 @@ describe('PiSessionRuntime, events, tool mapping, and resource endpoints', () =>
       });
       expect(forkRes.status).toBe(200);
       const forked = await unwrapDataObject(forkRes);
-      expect(String(forked.parentID ?? '')).toBe(sessionID);
+      const forkMeta = isRecord(forked.fork) ? forked.fork : {};
+      expect(String(forkMeta.sessionID ?? '')).toBe(sessionID);
+      expect(String(forked.title ?? '')).toContain('(fork #1)');
 
       const moveRes = await fetch(`${engine.url}/api/session/${sessionID}/move`, {
         method: 'POST',

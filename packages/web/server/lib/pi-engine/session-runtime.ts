@@ -554,18 +554,21 @@ export class PiSessionRuntime {
 
   async forkSession(record: SessionRecord, beforeID?: string): Promise<SessionRecord> {
     const entries = this.readSessionEntries(record);
+    const forkTitleMatch = record.title.match(/^(.*?)\s*\(fork #(\d+)\)$/);
+    const nextTitle = forkTitleMatch
+      ? `${forkTitleMatch[1]} (fork #${Number.parseInt(forkTitleMatch[2] ?? '1', 10) + 1})`
+      : `${record.title} (fork #1)`;
     const createOpts: Parameters<PiSessionRuntime['createSession']>[0] = {
-      parentID: record.id,
-      title: `${record.title} (Fork)`,
+      title: nextTitle,
       agent: record.agent,
       directory: record.directory,
     };
     if (record.model) createOpts.model = record.model;
     if (record.permissions) createOpts.permissions = record.permissions;
     const forked = await this.createSession(createOpts);
-    if (beforeID) {
-      forked.fork = { sessionID: record.id, boundary: { messageID: beforeID } };
-    }
+    forked.fork = beforeID
+      ? { sessionID: record.id, boundary: { messageID: beforeID } }
+      : { sessionID: record.id };
     if (!this.deps.inMemorySessions && entries.length > 0) {
       const mgr = this.openSessionManager(forked);
       for (const item of entries) {
