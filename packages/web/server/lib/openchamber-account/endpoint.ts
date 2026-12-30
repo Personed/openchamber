@@ -1,6 +1,6 @@
 import { accountRelayOrigin } from '@openchamber/account-core';
 
-export const ACCOUNTS_LAUNCHED = false;
+export const ACCOUNTS_LAUNCHED = true;
 
 export const PRODUCTION_ACCOUNT_API_URL = 'https://api.openchamber.dev';
 

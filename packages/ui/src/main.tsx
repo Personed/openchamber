@@ -69,6 +69,9 @@ if (!rootElement) {
   throw new Error('Root element not found');
 }
 
+// Clear any server-rendered content (e.g., loading screen) to avoid hydration mismatch
+rootElement.replaceChildren();
+
 // The first session opened after load renders its messages through the lazy
 // markdown chunk; fetching it now, while the app boots, means that open shows
 // text instead of empty message boxes until the chunk arrives.
