@@ -1598,9 +1598,10 @@ export const useGitRepoStatusMap = (directories: string[], enabled = true) => {
   return useGitStore((state) => {
     const prev = cacheRef.current;
     if (!enabled) return prev;
-    let same = prev.size === directories.length;
+    const unique = new Set(directories);
+    let same = prev.size === unique.size;
     if (same) {
-      for (const dir of directories) {
+      for (const dir of unique) {
         const d = state.directories.get(dir);
         const pv = prev.get(dir);
         if (!pv || (d?.isGitRepo ?? null) !== pv.isGitRepo || (d?.status?.current ?? null) !== pv.branch) { same = false; break; }
@@ -1608,10 +1609,7 @@ export const useGitRepoStatusMap = (directories: string[], enabled = true) => {
     }
     if (same) return prev;
     const result = new Map<string, { isGitRepo: boolean | null; branch: string | null }>();
-    for (const dir of directories) {
-      const d = state.directories.get(dir);
-      result.set(dir, { isGitRepo: d?.isGitRepo ?? null, branch: d?.status?.current ?? null });
-    }
+    for (const dir of unique) { const d = state.directories.get(dir); result.set(dir, { isGitRepo: d?.isGitRepo ?? null, branch: d?.status?.current ?? null }); }
     cacheRef.current = result;
     return result;
   });
