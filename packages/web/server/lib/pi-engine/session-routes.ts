@@ -5,7 +5,6 @@ import type { JsonObject } from '../shared/json-values.js';
 import { asNonEmptyString, isBoolean, isRecord, isString } from '../shared/object-guards.js';
 import {
   buildLocationInfo,
-  nextEngineId,
   resolveDirectoryFromRequest,
   toJsonObject,
   ZERO_TOKENS,
@@ -291,14 +290,8 @@ export const handleSessionHttpRequest = async (
 
     if (req.method === 'POST' && subPath === 'compact') {
       const body = isRecord(req.body) ? req.body : {};
-      const id = asNonEmptyString(body.id) ?? nextEngineId('cmp');
-      const delivery = body.delivery === 'steer' ? 'steer' : 'queue';
-      const live = await runtime.ensureLiveSession(record);
-      void live.session.compact();
-      res.json({
-        location: sessionLoc,
-        data: { id, sessionID, time: { created: Date.now() }, type: 'compaction', payload: {}, delivery },
-      });
+      const item = await runtime.enqueueOrRunCompaction(record, toJsonObject(body));
+      res.json({ location: sessionLoc, data: toWireInboxItem(item) });
       return true;
     }
 
@@ -338,19 +331,43 @@ export const handleSessionHttpRequest = async (
         res.status(400).json({ error: 'messageID is required' });
         return true;
       }
-      runtime.stageRevert(record, messageID);
-      res.json({ location: sessionLoc, data: { messageID, files: [] } });
+      const revert = await runtime.stageRevert(record, messageID, body.files !== false);
+      res.json({ location: sessionLoc, data: revert });
       return true;
     }
 
     if (req.method === 'DELETE' && subPath === 'revert') {
-      runtime.clearRevert(record);
+      await runtime.clearRevert(record);
       res.status(204).end();
       return true;
     }
 
-    if (req.method === 'POST' && (subPath === 'revert/commit' || subPath === 'revert/conversation-only')) {
-      await runtime.commitRevert(record, subPath === 'revert/commit');
+    if (req.method === 'POST' && subPath === 'revert/conversation-only') {
+      const body = isRecord(req.body) ? req.body : {};
+      const messageID = asNonEmptyString(body.messageID);
+      if (!messageID) {
+        res.status(400).json({ error: 'messageID is required' });
+        return true;
+      }
+      const result = runtime.changeConversationRevert(record, {
+        messageID,
+        expectedMessageID: asNonEmptyString(body.expectedMessageID) ?? undefined,
+        clear: body.clear === true,
+      });
+      if (!result.ok) {
+        if (result.reason === 'staged-files') {
+          res.status(409).json({ code: 'openchamber:staged-file-revert' });
+        } else {
+          res.status(409).json({ error: 'The staged rewind changed' });
+        }
+        return true;
+      }
+      res.json({ location: sessionLoc, data: result.revert });
+      return true;
+    }
+
+    if (req.method === 'POST' && subPath === 'revert/commit') {
+      await runtime.commitRevert(record);
       res.status(204).end();
       return true;
     }
@@ -424,21 +441,38 @@ export const handleSessionHttpRequest = async (
     }
 
     if (req.method === 'GET' && subPath === 'diff') {
+      const { captureGitTree, diffGitTrees, resolveTurnSnapshotRange } = await import('./snapshots.js');
+      const contextRaw = req.query?.context;
+      const context = isString(contextRaw) ? Number.parseInt(contextRaw, 10) : undefined;
+      const messages = projectEntriesToWireMessages({
+        entries: runtime.readSessionEntries(record),
+        defaultAgent: record.agent,
+        blobStore: runtime.deps.blobStore,
+      });
       const msgID = asNonEmptyString(req.query?.messageID);
       if (msgID) {
-        const { diffGitTrees } = await import('./snapshots.js');
-        const messages = projectEntriesToWireMessages({
-          entries: runtime.readSessionEntries(record),
-          defaultAgent: record.agent,
-          blobStore: runtime.deps.blobStore,
-        });
         const target = messages.find((m) => m.id === msgID);
         const snap = target && isRecord(target.snapshot) ? target.snapshot : null;
         if (snap && isString(snap.start) && isString(snap.end)) {
-          res.json({ location: sessionLoc, data: await diffGitTrees(record.directory, snap.start, snap.end) });
+          res.json({ location: sessionLoc, data: await diffGitTrees(record.directory, snap.start, snap.end, context) });
           return true;
         }
         res.json({ location: sessionLoc, data: [] });
+        return true;
+      }
+      const from = asNonEmptyString(req.query?.from) ?? undefined;
+      const to = asNonEmptyString(req.query?.to) ?? undefined;
+      if (from || to) {
+        const range = resolveTurnSnapshotRange(messages, from, to);
+        if (!range) {
+          res.json({ location: sessionLoc, data: [] });
+          return true;
+        }
+        const endTree = range.end ?? (await captureGitTree(record.directory));
+        res.json({
+          location: sessionLoc,
+          data: endTree ? await diffGitTrees(record.directory, range.start, endTree, context) : [],
+        });
         return true;
       }
       res.json({ location: sessionLoc, data: await runtime.computeGitDiff(record.directory) });
@@ -446,11 +480,13 @@ export const handleSessionHttpRequest = async (
     }
 
     if (req.method === 'GET' && subPath === 'context') {
-      const usage = runtime.getContextUsage(sessionID);
-      res.json({
-        location: sessionLoc,
-        data: { tokens: usage?.tokens ?? 0, limit: usage?.contextWindow ?? 128_000 },
-      });
+      const projectOpts: Parameters<typeof projectEntriesToWireMessages>[0] = {
+        entries: runtime.readSessionEntries(record),
+        defaultAgent: record.agent,
+        blobStore: runtime.deps.blobStore,
+      };
+      if (record.model) projectOpts.defaultModel = record.model;
+      res.json({ location: sessionLoc, data: projectEntriesToWireMessages(projectOpts) });
       return true;
     }
 

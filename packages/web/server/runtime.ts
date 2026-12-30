@@ -1745,7 +1745,7 @@ const piEngineBridge = createPiWebBridge({
   onRestarted: handleEngineRestarted,
   executeAgentTool: (payload) => {
     if (!agentToolRuntime) return Promise.reject(new Error('Agent tool runtime is not initialized'));
-    return agentToolRuntime.execute(payload);
+    return agentToolRuntime.execute(payload, payload.onAccepted ? { onAccepted: payload.onAccepted } : {});
   },
   decideLimitFailover: (report) => {
     if (!limitFailoverRuntime) return Promise.resolve({ action: 'none' });

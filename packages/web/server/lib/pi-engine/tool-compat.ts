@@ -2,6 +2,7 @@ import {
   createBashToolDefinition,
   createEditToolDefinition,
   createFindToolDefinition,
+  createGrepToolDefinition,
   type CreateAgentSessionOptions,
 } from '@earendil-works/pi-coding-agent';
 import type { JsonObject } from '../shared/json-values.js';
@@ -35,7 +36,7 @@ const buildCompatEditTool = (cwd: string): CustomToolEntry => {
     description: baseEdit.description,
     /* SAFETY: compatParameters extends baseEdit.parameters JSON schema with optional legacy string aliases. */
     parameters: compatParameters as typeof baseEdit.parameters,
-    execute: (toolCallId, params, signal, onUpdate, ctx) => {
+    execute: async (toolCallId, params, signal, onUpdate, ctx) => {
       if (isRecord(params) && !Array.isArray(params.edits) && isString(params.path)) {
         const oldVal = isString(params.oldString)
           ? params.oldString
@@ -44,13 +45,29 @@ const buildCompatEditTool = (cwd: string): CustomToolEntry => {
           ? params.newString
           : (isString(params.newText) ? params.newText : undefined);
         if (oldVal !== undefined && newVal !== undefined) {
-          return baseEdit.execute(
-            toolCallId,
-            { path: params.path, edits: [{ oldText: oldVal, newText: newVal }] },
-            signal,
-            onUpdate,
-            ctx,
-          );
+          try {
+            return await baseEdit.execute(
+              toolCallId,
+              { path: params.path, edits: [{ oldText: oldVal, newText: newVal }] },
+              signal,
+              onUpdate,
+              ctx,
+            );
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            if (/^Could not find (?:the exact text|edits\[\d+\]) in /.test(message)) {
+              throw new Error(
+                `Could not find oldString in ${params.path}. It must match exactly, including whitespace and indentation.`,
+              );
+            }
+            if (/^Found \d+ occurrences of (?:the text|edits\[\d+\]) in /.test(message)) {
+              const occurrences = /^Found (\d+) occurrences/.exec(message)?.[1];
+              throw new Error(
+                `Found multiple matches for oldString in ${params.path} (${occurrences} occurrences). Provide more surrounding context to make the match unique.`,
+              );
+            }
+            throw error;
+          }
         }
       }
       return baseEdit.execute(toolCallId, params, signal, onUpdate, ctx);
@@ -110,6 +127,27 @@ const buildCompatShellTool = (
   },
 });
 
+const buildCompatGrepTool = (cwd: string): CustomToolEntry => {
+  const baseGrep = createGrepToolDefinition(cwd);
+  return {
+    name: baseGrep.name,
+    label: baseGrep.label,
+    description: baseGrep.description,
+    parameters: baseGrep.parameters,
+    execute: async (toolCallId, params, signal, onUpdate, ctx) => {
+      /* SAFETY: params is validated by Pi's tool runner against baseGrep.parameters before execute is called. */
+      const result = await baseGrep.execute(toolCallId, params as never, signal, onUpdate, ctx);
+      const text = result.content
+        .map((part) => (part.type === 'text' ? part.text : ''))
+        .join('\n');
+      const matches = text === 'No matches found'
+        ? 0
+        : text.split('\n').filter((line) => /^.+?:\d+:/.test(line)).length;
+      return { ...result, details: { ...result.details, matches } };
+    },
+  };
+};
+
 const aliasHeadlessTool = (
   name: string,
   base: ReturnType<typeof createBashToolDefinition> | ReturnType<typeof createFindToolDefinition>,
@@ -141,6 +179,7 @@ export const createPiCompatTools = (
       ? buildCompatShellTool(opts.cwd, opts.sessionID, opts.directory ?? opts.cwd, opts.shellJobs)
       : aliasHeadlessTool('shell', createBashToolDefinition(opts.cwd)),
     aliasHeadlessTool('glob', createFindToolDefinition(opts.cwd)),
+    buildCompatGrepTool(opts.cwd),
     createPatchToolDefinition(opts.cwd),
     createWebFetchToolDefinition(),
   ];

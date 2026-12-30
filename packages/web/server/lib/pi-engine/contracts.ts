@@ -46,6 +46,11 @@ export const nextEngineId = (prefix: string): string => {
   return `${prefix}_${timeHex}${seqHex}${randHex}`;
 };
 
+export const eventIdForMessageID = (messageID: string): string =>
+  messageID.startsWith('msg_') ? `evt_${messageID.slice(4)}` : nextEngineId('evt');
+
+export const OPENCHAMBER_TOOL_FILES_KEY = 'openchamberToolFiles';
+
 export const projectIdForDirectory = (directory: string): string => {
   const normalized = path.resolve(directory);
   const hash = crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 24);
@@ -162,10 +167,21 @@ export interface SessionRecord {
   revert?: {
     messageID: string;
     partID?: string;
-    files?: string[];
+    snapshot?: string;
+    files?: JsonObject[];
   };
   sessionFile?: string;
 }
+
+export const CONVERSATION_REVERT_MARKER = 'openchamber:conversation-revert:v1';
+
+export const toWireSessionRevert = (revert: NonNullable<SessionRecord['revert']>): JsonObject => {
+  const revertObj: JsonObject = { messageID: revert.messageID };
+  if (revert.partID) revertObj.partID = revert.partID;
+  if (revert.snapshot) revertObj.snapshot = revert.snapshot;
+  if (revert.files) revertObj.files = revert.files;
+  return revertObj;
+};
 
 export const toWireSessionInfo = (record: SessionRecord): JsonObject => {
   const timeObj: JsonObject = {
@@ -221,12 +237,7 @@ export const toWireSessionInfo = (record: SessionRecord): JsonObject => {
       effect: rule.effect,
     }));
   }
-  if (record.revert) {
-    const revertObj: JsonObject = { messageID: record.revert.messageID };
-    if (record.revert.partID) revertObj.partID = record.revert.partID;
-    if (record.revert.files) revertObj.files = record.revert.files;
-    info.revert = revertObj;
-  }
+  if (record.revert) info.revert = toWireSessionRevert(record.revert);
   return info;
 };
 
@@ -274,5 +285,11 @@ export interface PiEngineEvent {
 
 export type PiToolExecutor = (
   input: JsonObject,
-  context: { sessionID: string; directory: string; messageID?: string; callID?: string },
+  context: {
+    sessionID: string;
+    directory: string;
+    messageID?: string;
+    callID?: string;
+    onProgress?: (metadata: JsonObject) => void;
+  },
 ) => Promise<JsonValue>;

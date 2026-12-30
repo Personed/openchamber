@@ -4,7 +4,6 @@ import type { ExtensionAPI, ExtensionFactory } from '@earendil-works/pi-coding-a
 import type { Request, Response } from '../shared/http-contracts.js';
 import type { JsonObject } from '../shared/json-values.js';
 import { asNonEmptyString, isRecord, isString } from '../shared/object-guards.js';
-import { readConfigLayers } from '../opencode/config-files.js';
 import {
   buildLocationInfo,
   nextEngineId,
@@ -15,6 +14,17 @@ import {
   type PiToolExecutor,
 } from './contracts.js';
 import type { PiEventHub } from './events.js';
+import { buildQuestionAnswer } from './question-answer.js';
+import {
+  extractToolResource,
+  normalizeToolAction,
+  permissionRejectionReason,
+  readConfiguredPermissionRules,
+  resourceMatchesPattern,
+  wildcardMatch,
+} from './permission-rules.js';
+
+export { permissionRejectionReason } from './permission-rules.js';
 
 export interface SavedPermissionRule {
   id: string;
@@ -58,93 +68,6 @@ interface CustomToolSpec {
   parameters: JsonObject;
   executor: PiToolExecutor;
 }
-
-const normalizeToolAction = (toolName: string): string => {
-  if (toolName === 'bash') return 'shell';
-  if (toolName === 'write' || toolName === 'patch') return 'edit';
-  if (toolName === 'find') return 'glob';
-  return toolName;
-};
-
-const extractToolResource = (toolName: string, input: JsonObject): string => {
-  if (toolName === 'bash' || toolName === 'shell') {
-    return asNonEmptyString(input.command) ?? '*';
-  }
-  if (toolName === 'webfetch') {
-    return asNonEmptyString(input.url) ?? '*';
-  }
-  const filePath = asNonEmptyString(input.path ?? input.filePath ?? input.file);
-  if (filePath) return filePath;
-  const pattern = asNonEmptyString(input.pattern);
-  if (pattern) return pattern;
-  const action = asNonEmptyString(input.action);
-  if (action) return action;
-  return '*';
-};
-
-const wildcardMatch = (pattern: string, value: string): boolean => {
-  if (pattern === '*' || pattern === '**') return true;
-  const escaped = pattern
-    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-    .replace(/\*\*/g, '__PI_GLOBSTAR__')
-    .replace(/\*/g, '[^/]*')
-    .replace(/__PI_GLOBSTAR__/g, '.*')
-    .replace(/\?/g, '.');
-  return new RegExp(`^${escaped}$`).test(value);
-};
-
-const resourceMatchesPattern = (pattern: string, resource: string, directory: string): boolean => {
-  if (wildcardMatch(pattern, resource)) return true;
-  if (!pattern.includes('/') && !pattern.includes('\\')) {
-    if (wildcardMatch(pattern, path.basename(resource))) return true;
-  }
-  const rel = path.relative(directory, resource);
-  if (rel && !rel.startsWith('..') && wildcardMatch(pattern, rel)) return true;
-  return false;
-};
-
-const extractConfigPermissionRules = <Raw>(rawPerm: Raw): PermissionRule[] => {
-  if (!isRecord(rawPerm)) return [];
-  const rules: PermissionRule[] = [];
-  for (const [action, spec] of Object.entries(rawPerm)) {
-    if (spec === 'allow' || spec === 'deny' || spec === 'ask') {
-      rules.push({ action, resource: '*', effect: spec });
-    } else if (isRecord(spec)) {
-      for (const [resource, effect] of Object.entries(spec)) {
-        if (effect === 'allow' || effect === 'deny' || effect === 'ask') {
-          rules.push({ action, resource, effect });
-        }
-      }
-    }
-  }
-  return rules;
-};
-
-const readConfiguredPermissionRules = (directory: string): PermissionRule[] => {
-  const rules: PermissionRule[] = [];
-  try {
-    const layers = readConfigLayers(directory);
-    if (isRecord(layers.mergedConfig)) {
-      rules.push(...extractConfigPermissionRules(layers.mergedConfig.permission));
-      rules.push(...extractConfigPermissionRules(layers.mergedConfig.permissions));
-    }
-  } catch {
-    void 0;
-  }
-  const envRaw = process.env.OPENCODE_CONFIG_CONTENT?.trim();
-  if (envRaw) {
-    try {
-      const parsed = JSON.parse(envRaw);
-      if (isRecord(parsed)) {
-        rules.push(...extractConfigPermissionRules(parsed.permission));
-        rules.push(...extractConfigPermissionRules(parsed.permissions));
-      }
-    } catch {
-      void 0;
-    }
-  }
-  return rules;
-};
 
 export class PiPermissionsAndForms {
   private readonly storeFile: string;
@@ -229,6 +152,7 @@ export class PiPermissionsAndForms {
     directory: string,
     getRules: () => ReadonlyArray<PermissionRule>,
     getSystemInstructions?: () => string | null,
+    getPermissionMode?: () => string | undefined,
   ): ExtensionFactory {
     return (api: ExtensionAPI) => {
       api.on('before_provider_headers', (event) => {
@@ -250,8 +174,9 @@ export class PiPermissionsAndForms {
         const decision = this.evaluatePermission(action, resource, directory, getRules());
         if (decision === 'allow') return undefined;
         if (decision === 'deny') {
-          return { block: true, reason: `Permission denied for ${action} (${resource})` };
+          return { block: true, reason: permissionRejectionReason(`Permission denied for ${action} (${resource})`) };
         }
+        if (getPermissionMode?.() === 'auto') return undefined;
 
         const requestID = nextEngineId('perm');
         const asked = await new Promise<{ allowed: boolean; reason?: string | undefined }>((resolve) => {
@@ -283,7 +208,10 @@ export class PiPermissionsAndForms {
         });
 
         if (!asked.allowed) {
-          return { block: true, reason: asked.reason ?? 'Permission rejected by user' };
+          if (asked.reason) {
+            return { block: true, reason: permissionRejectionReason(asked.reason) };
+          }
+          return { block: true, terminate: true, reason: permissionRejectionReason('Permission rejected by user') };
         }
         return undefined;
       });
@@ -314,7 +242,11 @@ export class PiPermissionsAndForms {
         label: string,
         description: string,
         parameters: JsonObject,
-        run: (toolCallId: string, params: JsonObject) => Promise<{ content: Array<{ type: 'text'; text: string }>; details: JsonObject }>,
+        run: (
+          toolCallId: string,
+          params: JsonObject,
+          onProgress: (metadata: JsonObject) => void,
+        ) => Promise<{ content: Array<{ type: 'text'; text: string }>; details: JsonObject }>,
       ) => {
         const schemaParam: Parameters<ExtensionAPI['registerTool']>[0]['parameters'] = JSON.parse(
           JSON.stringify(parameters),
@@ -324,7 +256,11 @@ export class PiPermissionsAndForms {
           label,
           description,
           parameters: schemaParam,
-          execute: async (toolCallId, params) => run(toolCallId, toJsonObject(params)),
+          execute: async (toolCallId, params, _signal, onUpdate) => run(
+            toolCallId,
+            toJsonObject(params),
+            (metadata) => onUpdate?.({ content: [{ type: 'text', text: '' }], details: metadata }),
+          ),
         };
         api.registerTool(toolDef);
       };
@@ -338,6 +274,7 @@ export class PiPermissionsAndForms {
           const title = asNonEmptyString(params.title) ?? 'Question';
           const rawQuestions = Array.isArray(params.questions) ? params.questions : [];
           const fields: JsonObject[] = [];
+          const questionTexts: string[] = [];
           for (let idx = 0; idx < rawQuestions.length; idx++) {
             const q = rawQuestions[idx];
             if (!isRecord(q)) continue;
@@ -366,16 +303,19 @@ export class PiPermissionsAndForms {
             if (desc) field.description = desc;
             if (options.length > 0) field.options = options;
             fields.push(field);
+            questionTexts.push(asNonEmptyString(q.question ?? q.title ?? q.header) ?? key);
           }
 
           if (fields.length === 0) {
             fields.push({ key: 'answer', type: 'string', title });
+            questionTexts.push(title);
           }
 
           const answer = await this.createAndAwaitForm(sessionID, directory, title, fields, { callID: toolCallId });
+          const built = buildQuestionAnswer(fields, questionTexts, answer);
           return {
-            content: [{ type: 'text', text: JSON.stringify(answer) }],
-            details: answer,
+            content: [{ type: 'text', text: built.text }],
+            details: built.details,
           };
         },
       );
@@ -386,11 +326,12 @@ export class PiPermissionsAndForms {
           custom.label,
           custom.description,
           custom.parameters,
-          async (toolCallId, params) => {
+          async (toolCallId, params, onProgress) => {
             const result = await custom.executor(params, {
               sessionID,
               directory,
               callID: toolCallId,
+              onProgress,
             });
             const text = isString(result)
               ? result
@@ -507,7 +448,7 @@ export class PiPermissionsAndForms {
     );
     entry.resolve({
       allowed: decision !== 'reject',
-      reason: decision === 'reject' ? (message ?? 'Rejected by user') : undefined,
+      reason: decision === 'reject' ? message : undefined,
     });
     return true;
   }
@@ -741,7 +682,8 @@ export class PiPermissionsAndForms {
     if (req.method === 'POST' && sessionFormCancelMatch) {
       const sessionID = decodeURIComponent(sessionFormCancelMatch[1] ?? '');
       const formID = decodeURIComponent(sessionFormCancelMatch[2] ?? '');
-      if (!this.cancelForm(sessionID, formID)) {
+      const body = isRecord(req.body) ? req.body : {};
+      if (!this.cancelForm(sessionID, formID, asNonEmptyString(body.message) ?? undefined)) {
         res.status(404).json({ error: 'Form not found' });
         return true;
       }
@@ -763,7 +705,8 @@ export class PiPermissionsAndForms {
         return true;
       }
       if (req.method === 'DELETE') {
-        if (!this.cancelForm(sessionID, formID)) {
+        const body = isRecord(req.body) ? req.body : {};
+        if (!this.cancelForm(sessionID, formID, asNonEmptyString(body.message) ?? undefined)) {
           res.status(404).json({ error: 'Form not found' });
           return true;
         }

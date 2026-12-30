@@ -215,6 +215,12 @@ export const handleModelsAndAuthHttpRequest = async (
 
   const credActivateMatch = pathname.match(/^\/api\/credential\/([^/]+)\/activate$/);
   if (req.method === 'POST' && credActivateMatch) {
+    const credentialID = decodeURIComponent(credActivateMatch[1] ?? '');
+    const providerID = credentialID.startsWith('cred_') ? credentialID.slice(5) : credentialID;
+    if (!(await runtime.hasCredential(providerID))) {
+      res.status(404).json({ error: 'Credential not found' });
+      return true;
+    }
     res.status(204).end();
     return true;
   }
@@ -224,6 +230,16 @@ export const handleModelsAndAuthHttpRequest = async (
     const credentialID = decodeURIComponent(credMatch[1] ?? '');
     const providerID = credentialID.startsWith('cred_') ? credentialID.slice(5) : credentialID;
     if (req.method === 'PATCH') {
+      const body = isRecord(req.body) ? req.body : {};
+      const label = asNonEmptyString(body.label);
+      if (!label) {
+        res.status(400).json({ error: 'label is required' });
+        return true;
+      }
+      if (!(await runtime.setCredentialLabel(providerID, label, directory))) {
+        res.status(404).json({ error: 'Credential not found' });
+        return true;
+      }
       res.status(204).end();
       return true;
     }

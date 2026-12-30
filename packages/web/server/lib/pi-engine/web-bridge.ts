@@ -37,6 +37,7 @@ export interface PiWebBridgeAgentToolPayload {
   messageID?: string | undefined;
   callID?: string | undefined;
   contextDirectory?: string | undefined;
+  onAccepted?: (() => void) | undefined;
 }
 
 export interface PiWebBridgeRestartOptions {
@@ -245,6 +246,7 @@ export const createPiWebBridge = (deps: PiWebBridgeDependencies) => {
             input: flattened,
             sessionID: context.sessionID,
             contextDirectory: context.directory,
+            onAccepted: () => context.onProgress?.({ [def.name]: { accepted: true } }),
           };
           if (isString(context.messageID)) payload.messageID = context.messageID;
           if (isString(context.callID)) payload.callID = context.callID;

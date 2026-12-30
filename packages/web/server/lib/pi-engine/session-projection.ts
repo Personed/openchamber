@@ -4,7 +4,7 @@ import type { AssistantMessage, ImageContent, TextContent, ToolCall, ToolResultM
 import type { JsonObject } from '../shared/json-values.js';
 import { asNonEmptyString, isNumber, isRecord, isString } from '../shared/object-guards.js';
 import { toJsonObject, type SessionWireModelRef } from './contracts.js';
-import { mapPiStopReason, mapPiToolNameToWire, piUsageToTokens } from './events.js';
+import { mapPiStopReason, mapPiToolNameToWire, parseProviderError, piUsageToTokens, stripToolFilesFromMetadata, toolFilesFromDetails } from './events.js';
 
 export interface StoredBlob {
   id: string;
@@ -129,9 +129,15 @@ const convertToolResultParts = (
   return out;
 };
 
-const buildToolPartFromCall = (call: ToolCall, created: number): JsonObject => ({
+const buildToolPartFromCall = (call: ToolCall, created: number, seenToolIds: Set<string>): JsonObject => {
+  let id = call.id;
+  for (let suffix = 2; seenToolIds.has(id); suffix += 1) {
+    id = `${call.id}#${suffix}`;
+  }
+  seenToolIds.add(id);
+  return {
   type: 'tool',
-  id: call.id,
+  id,
   name: mapPiToolNameToWire(call.name),
   executed: true,
   state: {
@@ -141,7 +147,8 @@ const buildToolPartFromCall = (call: ToolCall, created: number): JsonObject => (
   time: {
     created,
   },
-});
+  };
+};
 
 const applyToolResultToPart = (
   toolPart: JsonObject,
@@ -151,7 +158,9 @@ const applyToolResultToPart = (
   const prevState = isRecord(toolPart.state) ? toolPart.state : {};
   const input = isRecord(prevState.input) ? toJsonObject(prevState.input) : {};
   const content = convertToolResultParts(result.content, blobStore);
-  const metadata = isRecord(result.details) ? toJsonObject(result.details) : undefined;
+  const details = isRecord(result.details) ? toJsonObject(result.details) : undefined;
+  content.push(...toolFilesFromDetails(details));
+  const metadata = stripToolFilesFromMetadata(details);
   const timeObj = isRecord(toolPart.time) ? toolPart.time : { created: result.timestamp };
   timeObj.completed = result.timestamp;
   if (isNumber(result.durationMs)) {
@@ -192,6 +201,7 @@ const projectAssistantMessage = (
   agent: string,
   variant: string | undefined,
   toolPartsByCallId: Map<string, JsonObject>,
+  seenToolIds: Set<string>,
 ): JsonObject => {
   const created = msg.timestamp || Date.now();
   const content: JsonObject[] = [];
@@ -206,7 +216,7 @@ const projectAssistantMessage = (
         time: { created, completed: created + (msg.durationMs ?? 0) },
       });
     } else if (part.type === 'toolCall') {
-      const toolPart = buildToolPartFromCall(part, created);
+      const toolPart = buildToolPartFromCall(part, created, seenToolIds);
       toolPartsByCallId.set(part.id, toolPart);
       content.push(toolPart);
     }
@@ -251,10 +261,10 @@ const projectAssistantMessage = (
   };
 
   if (msg.stopReason === 'error' || msg.stopReason === 'aborted') {
-    wire.error = {
-      type: msg.stopReason === 'aborted' ? 'MessageAbortedError' : 'ProviderError',
-      message: msg.errorMessage || (msg.stopReason === 'aborted' ? 'Aborted' : 'Request failed'),
-    };
+    wire.error = parseProviderError(
+      msg.errorMessage || (msg.stopReason === 'aborted' ? 'Aborted' : 'Request failed'),
+      msg.stopReason === 'aborted' ? 'MessageAbortedError' : 'ProviderError',
+    );
   }
   return wire;
 };
@@ -270,10 +280,15 @@ export interface ProjectMessagesOptions {
 export const projectEntriesToWireMessages = (options: ProjectMessagesOptions): JsonObject[] => {
   const result: JsonObject[] = [];
   const toolPartsByCallId = new Map<string, JsonObject>();
+  const seenToolIds = new Set<string>();
+  const assistantMetaRename = new Map<JsonObject, 'snapshot' | 'end'>();
   let currentAgent = options.defaultAgent;
   let currentVariant = options.defaultModel?.variant;
   let seenCompactionTimestamp = -1;
   let pendingUserMeta: JsonObject | null = null;
+  let pendingAssistantMetaID: string | null = null;
+  const pendingSnapshotsByAssistantID = new Map<string, JsonObject>();
+  const pendingShellMetas: JsonObject[] = [];
 
   for (let entryIndex = 0; entryIndex < options.entries.length; entryIndex += 1) {
     const entry = options.entries[entryIndex];
@@ -291,8 +306,9 @@ export const projectEntriesToWireMessages = (options: ProjectMessagesOptions): J
 
     if (entry.type === 'compaction') {
       seenCompactionTimestamp = created;
+      const compactionDetails = isRecord(entry.details) ? entry.details : null;
       const compactionMsg: JsonObject = {
-        id: wireId,
+        id: (compactionDetails ? asNonEmptyString(compactionDetails.openchamberMessageID) : null) ?? wireId,
         type: 'compaction',
         time: { created },
         status: 'completed',
@@ -327,17 +343,51 @@ export const projectEntriesToWireMessages = (options: ProjectMessagesOptions): J
     }
 
     if (entry.type === 'custom' && entry.customType === 'openchamber-assistant-meta' && isRecord(entry.data)) {
-      for (let idx = result.length - 1; idx >= 0; idx -= 1) {
-        const candidate = result[idx];
-        if (candidate && candidate.type === 'assistant') {
-          if (isString(entry.data.id) && entry.data.id) {
-            candidate.id = entry.data.id;
-          }
-          if (isRecord(entry.data.snapshot)) {
-            candidate.snapshot = toJsonObject(entry.data.snapshot);
-          }
-          break;
+      const metaId = asNonEmptyString(entry.data.id) ?? undefined;
+      const snapshot = isRecord(entry.data.snapshot) ? toJsonObject(entry.data.snapshot) : undefined;
+      const named = metaId
+        ? result.find((candidate) => candidate.type === 'assistant' && candidate.id === metaId)
+        : undefined;
+      if (named) {
+        if (snapshot) named.snapshot = snapshot;
+      } else {
+        let lastAssistant: JsonObject | undefined;
+        for (let idx = result.length - 1; idx >= 0; idx -= 1) {
+          const candidate = result[idx];
+          if (candidate && candidate.type === 'assistant') { lastAssistant = candidate; break; }
         }
+        if (lastAssistant && assistantMetaRename.get(lastAssistant) === undefined) {
+          if (metaId) {
+            lastAssistant.id = metaId;
+            assistantMetaRename.set(lastAssistant, snapshot ? 'snapshot' : 'end');
+          }
+          if (snapshot) lastAssistant.snapshot = snapshot;
+        } else if (snapshot && metaId) {
+          pendingSnapshotsByAssistantID.set(metaId, snapshot);
+        } else if (metaId) {
+          pendingAssistantMetaID = metaId;
+        }
+      }
+      continue;
+    }
+
+    if (entry.type === 'custom' && entry.customType === 'openchamber-shell-meta' && isRecord(entry.data)) {
+      pendingShellMetas.push(toJsonObject(entry.data));
+      continue;
+    }
+
+    if (entry.type === 'custom' && entry.customType === 'openchamber-location-switched' && isRecord(entry.data)) {
+      const directory = asNonEmptyString(entry.data.directory);
+      if (directory) {
+        const moved: JsonObject = {
+          id: asNonEmptyString(entry.data.id) ?? wireId,
+          type: 'location-switched',
+          time: { created },
+          location: { directory },
+        };
+        const previousDirectory = asNonEmptyString(entry.data.previousDirectory);
+        if (previousDirectory) moved.previous = { location: { directory: previousDirectory } };
+        result.push(moved);
       }
       continue;
     }
@@ -409,9 +459,17 @@ export const projectEntriesToWireMessages = (options: ProjectMessagesOptions): J
     }
 
     if (msg.role === 'assistant') {
-      result.push(
-        projectAssistantMessage(wireId, msg, currentAgent, currentVariant, toolPartsByCallId),
-      );
+      const assistantID = pendingAssistantMetaID ?? wireId;
+      const namedByPendingMeta = pendingAssistantMetaID !== null;
+      pendingAssistantMetaID = null;
+      const projected = projectAssistantMessage(assistantID, msg, currentAgent, currentVariant, toolPartsByCallId, seenToolIds);
+      if (namedByPendingMeta) assistantMetaRename.set(projected, 'end');
+      const pendingSnapshot = pendingSnapshotsByAssistantID.get(assistantID);
+      if (pendingSnapshot) {
+        projected.snapshot = pendingSnapshot;
+        pendingSnapshotsByAssistantID.delete(assistantID);
+      }
+      result.push(projected);
       continue;
     }
 
@@ -425,11 +483,14 @@ export const projectEntriesToWireMessages = (options: ProjectMessagesOptions): J
 
     if (msg.role === 'bashExecution') {
       const outputText = msg.output ?? '';
+      let shellMetaIndex = pendingShellMetas.findIndex((meta) => meta.command === msg.command);
+      if (shellMetaIndex < 0 && pendingShellMetas.length > 0) shellMetaIndex = 0;
+      const shellMeta = shellMetaIndex >= 0 ? pendingShellMetas.splice(shellMetaIndex, 1)[0] : undefined;
       const shellWire: JsonObject = {
-        id: wireId,
+        id: (shellMeta ? asNonEmptyString(shellMeta.messageID) : null) ?? wireId,
         type: 'shell',
         time: { created: msg.timestamp || created, completed: msg.timestamp || created },
-        shellID: wireId,
+        shellID: (shellMeta ? asNonEmptyString(shellMeta.shellID) : null) ?? wireId,
         command: msg.command,
         status: msg.cancelled ? 'killed' : 'exited',
         output: {

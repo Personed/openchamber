@@ -3,7 +3,7 @@ import type { AssistantMessage, Usage } from '@earendil-works/pi-ai';
 import type { Request, Response } from '../shared/http-contracts.js';
 import type { JsonObject } from '../shared/json-values.js';
 import { isRecord, isString } from '../shared/object-guards.js';
-import { nextEngineId, toJsonValue, type PiEngineEvent, type TokenUsagePayload } from './contracts.js';
+import { nextEngineId, OPENCHAMBER_TOOL_FILES_KEY, toJsonObject, toJsonValue, type PiEngineEvent, type TokenUsagePayload } from './contracts.js';
 
 const SSE_HEARTBEAT_MS = 10_000;
 
@@ -41,6 +41,30 @@ export const mapPiStopReason = (
   }
 };
 
+export const toolFilesFromDetails = (details: JsonObject | undefined): JsonObject[] => {
+  if (!details) return [];
+  const files = details[OPENCHAMBER_TOOL_FILES_KEY];
+  if (!Array.isArray(files)) return [];
+  const out: JsonObject[] = [];
+  for (const file of files) {
+    if (!isRecord(file) || !isString(file.uri)) continue;
+    const item: JsonObject = { type: 'file', uri: file.uri };
+    if (isString(file.name)) item.name = file.name;
+    if (isString(file.mime)) item.mime = file.mime;
+    out.push(item);
+  }
+  return out;
+};
+
+export const stripToolFilesFromMetadata = (
+  details: JsonObject | undefined,
+): JsonObject | undefined => {
+  if (!details) return undefined;
+  const converted = toJsonObject(details);
+  delete converted[OPENCHAMBER_TOOL_FILES_KEY];
+  return converted;
+};
+
 const extractToolResultContent = <Result>(result: Result): JsonObject[] => {
   if (isRecord(result) && Array.isArray(result.content)) {
     const items: JsonObject[] = [];
@@ -56,15 +80,42 @@ const extractToolResultContent = <Result>(result: Result): JsonObject[] => {
         });
       }
     }
+    items.push(...toolFilesFromDetails(isRecord(result.details) ? toJsonObject(result.details) : undefined));
     if (items.length > 0) return items;
   }
   return [{ type: 'text', text: isString(result) ? result : '' }];
 };
 
 const extractToolMetadata = <Result>(result: Result): JsonObject | undefined => {
-  if (!isRecord(result) || !isRecord(result.details)) return undefined;
-  const converted = toJsonValue(result.details);
-  return isRecord(converted) ? converted : undefined;
+  if (!isRecord(result)) return undefined;
+  return stripToolFilesFromMetadata(isRecord(result.details) ? toJsonObject(result.details) : undefined);
+};
+
+export const parseProviderError = (
+  rawMessage: string,
+  fallbackType = 'ProviderError',
+): JsonObject => {
+  const message = rawMessage || 'Request failed';
+  const jsonStart = message.indexOf('{');
+  if (jsonStart >= 0) {
+    const candidate = message.slice(jsonStart).trim();
+    try {
+      const parsed: unknown = JSON.parse(candidate);
+      if (isRecord(parsed) && isRecord(parsed.error) && isString(parsed.error.message)) {
+        const error: JsonObject = {
+          type: isString(parsed.error.type) ? parsed.error.type : fallbackType,
+          message: parsed.error.message,
+          response: { body: candidate },
+        };
+        const statusMatch = message.slice(0, jsonStart).match(/\b([1-5]\d\d)\b/);
+        if (statusMatch?.[1]) error.status = Number.parseInt(statusMatch[1], 10);
+        return error;
+      }
+    } catch {
+      void 0;
+    }
+  }
+  return { type: fallbackType, message };
 };
 
 interface ActiveBlockTracker {
@@ -424,7 +475,7 @@ export class PiEventHub {
                 sessionID: options.sessionID,
                 assistantMessageID: step.assistantMessageID,
                 finish: event.message.stopReason === 'aborted' ? 'unknown' : 'error',
-                error: { type: event.message.stopReason === 'aborted' ? 'MessageAbortedError' : 'ProviderError', message: errorMsg },
+                error: parseProviderError(errorMsg, event.message.stopReason === 'aborted' ? 'MessageAbortedError' : 'ProviderError'),
                 cost,
                 tokens: {
                   input: tokens.input,
@@ -447,8 +498,12 @@ export class PiEventHub {
                 },
               }, { directory: options.directory, durableSessionID: options.sessionID });
             }
-            const maybePromise = options.onAssistantEnd?.(event.message, step.assistantMessageID, Array.from(touchedFiles));
-            if (maybePromise) pendingAssistantEnd = Promise.resolve(maybePromise);
+            const assistantMessage = event.message;
+            const assistantMessageID = step.assistantMessageID;
+            const touched = Array.from(touchedFiles);
+            pendingAssistantEnd = Promise.resolve()
+              .then(() => options.onAssistantEnd?.(assistantMessage, assistantMessageID, touched))
+              .then(() => undefined);
             activeStep = null;
           }
           break;
@@ -614,7 +669,7 @@ export class PiEventHub {
           } else if (lastErrorMessage) {
             this.emit('session.execution.failed', {
               sessionID: options.sessionID,
-              error: { type: 'ProviderError', message: lastErrorMessage },
+              error: parseProviderError(lastErrorMessage),
             }, { directory: options.directory, durableSessionID: options.sessionID });
             options.onRunSettled?.('failed', lastErrorMessage);
           } else {

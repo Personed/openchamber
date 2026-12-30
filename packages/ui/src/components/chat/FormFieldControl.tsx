@@ -186,13 +186,11 @@ return (
                                 )}
                             >
                                 <div className="flex items-center gap-2">
-                                    <span inert className="contents">
-                                        {multiple ? (
-                                            <Checkbox checked={selected} onChange={toggle} disabled={isResponding} />
-                                        ) : (
-                                            <Radio checked={selected} onChange={toggle} disabled={isResponding} deselectable />
-                                        )}
-                                    </span>
+                                    {multiple ? (
+                                        <Checkbox checked={selected} onChange={toggle} disabled={isResponding} presentational />
+                                    ) : (
+                                        <Radio checked={selected} onChange={toggle} disabled={isResponding} deselectable presentational />
+                                    )}
                                     <span
                                         className={cn(
                                             'typography-meta min-w-0 [overflow-wrap:anywhere]',

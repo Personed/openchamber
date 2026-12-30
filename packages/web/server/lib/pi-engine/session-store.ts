@@ -14,6 +14,7 @@ import {
   type SessionRecord,
   type SessionWireModelRef,
 } from './contracts.js';
+import { splitGitPatch } from './snapshots.js';
 
 export interface PromptPayloadResult {
   promptText: string;
@@ -98,6 +99,23 @@ export const loadSessionIndex = (
       if (isNumber(timeObj.viewed)) record.time.viewed = timeObj.viewed;
       if (isNumber(timeObj.archived)) record.time.archived = timeObj.archived;
       if (isNumber(timeObj.idle)) record.time.idle = timeObj.idle;
+      if (entry.outcome === 'succeeded' || entry.outcome === 'failed' || entry.outcome === 'interrupted') {
+        record.outcome = entry.outcome;
+      }
+      if (isRecord(entry.fork) && isString(entry.fork.sessionID)) {
+        record.fork = { sessionID: entry.fork.sessionID };
+        if (isRecord(entry.fork.boundary) && isString(entry.fork.boundary.messageID)) {
+          record.fork.boundary = { messageID: entry.fork.boundary.messageID };
+        }
+      }
+      if (isRecord(entry.revert) && isString(entry.revert.messageID)) {
+        record.revert = { messageID: entry.revert.messageID };
+        if (isString(entry.revert.partID)) record.revert.partID = entry.revert.partID;
+        if (isString(entry.revert.snapshot)) record.revert.snapshot = entry.revert.snapshot;
+        if (Array.isArray(entry.revert.files)) {
+          record.revert.files = entry.revert.files.filter(isRecord).map((f) => toJsonObject(f));
+        }
+      }
       records.set(id, record);
     }
   } catch {
@@ -148,6 +166,9 @@ export const persistSessionIndex = (
         serialized.model = modelObj;
       }
       if (record.metadata) serialized.metadata = record.metadata;
+      if (record.outcome) serialized.outcome = record.outcome;
+      if (record.fork) serialized.fork = toJsonObject(record.fork);
+      if (record.revert) serialized.revert = toJsonObject(record.revert);
       if (record.permissions) serialized.permissions = record.permissions.map((r) => ({ ...r }));
       if (record.sessionFile) serialized.sessionFile = record.sessionFile;
       data[id] = serialized;
@@ -160,22 +181,44 @@ export const persistSessionIndex = (
 
 export const computeDirectoryGitDiff = async (directory: string): Promise<JsonObject[]> => {
   try {
-    const { stdout } = await execFileAsync('git', ['diff', '--numstat'], { cwd: directory });
+    const [{ stdout }, { stdout: nameStatus }, { stdout: untracked }, { stdout: fullPatch }] = await Promise.all([
+      execFileAsync('git', ['diff', 'HEAD', '-M', '--numstat'], { cwd: directory }),
+      execFileAsync('git', ['diff', 'HEAD', '-M', '--name-status'], { cwd: directory }),
+      execFileAsync('git', ['ls-files', '--others', '--exclude-standard'], { cwd: directory }),
+      execFileAsync('git', ['diff', 'HEAD', '-M'], { cwd: directory, maxBuffer: 64 * 1024 * 1024 }),
+    ]);
+    const patchByFile = splitGitPatch(fullPatch);
+    const statusByFile = new Map<string, string>();
+    for (const line of nameStatus.split('\n')) {
+      if (!line.trim()) continue;
+      const parts = line.split('\t');
+      const file = parts.length > 2 ? parts[2] : parts[1];
+      if (!file) continue;
+      statusByFile.set(file, parts[0]?.startsWith('A') ? 'added' : parts[0]?.startsWith('D') ? 'deleted' : 'modified');
+    }
     const diffs: JsonObject[] = [];
     for (const line of stdout.split('\n')) {
       const trimmed = line.trim();
       if (!trimmed) continue;
-      const [addStr, delStr, file] = trimmed.split('\t');
-      if (!file) continue;
-      const { stdout: patch } = await execFileAsync('git', ['diff', '--', file], { cwd: directory })
-        .catch(() => ({ stdout: '' }));
+      const [addStr, delStr, rawFile] = trimmed.split('\t');
+      if (!rawFile) continue;
+      const file = rawFile.includes(' => ')
+        ? rawFile.replace(/\{[^{}]* => ([^{}]*)\}/, '$1').split(' => ').pop() ?? rawFile
+        : rawFile;
       diffs.push({
         file,
-        patch,
+        patch: patchByFile.get(file) ?? '',
         additions: Number.parseInt(addStr ?? '0', 10) || 0,
         deletions: Number.parseInt(delStr ?? '0', 10) || 0,
-        status: 'modified',
+        status: statusByFile.get(file) ?? 'modified',
       });
+    }
+    for (const file of untracked.split('\n').map((l) => l.trim()).filter(Boolean)) {
+      const patch = await execFileAsync('git', ['diff', '--no-index', '--', '/dev/null', file], { cwd: directory, maxBuffer: 64 * 1024 * 1024 })
+        .then(({ stdout: out }) => out)
+        .catch((error: { stdout?: string }) => error.stdout ?? '');
+      const additions = patch.split('\n').filter((l) => l.startsWith('+') && !l.startsWith('+++')).length;
+      diffs.push({ file, patch, additions, deletions: 0, status: 'added' });
     }
     return diffs;
   } catch {

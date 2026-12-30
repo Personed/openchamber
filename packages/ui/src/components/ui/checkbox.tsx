@@ -14,6 +14,7 @@ interface CheckboxProps {
   ariaDescribedBy?: string;
   className?: string;
   iconClassName?: string;
+  presentational?: boolean;
 }
 
 export const Checkbox = React.memo<CheckboxProps>(function Checkbox({
@@ -26,10 +27,32 @@ export const Checkbox = React.memo<CheckboxProps>(function Checkbox({
   ariaDescribedBy,
   className,
   iconClassName,
+  presentational = false,
 }) {
   const boxSize = 'size-3.5 min-h-3.5 min-w-3.5';
   const iconSize = 'size-2.5 min-h-2.5 min-w-2.5';
   const isOn = checked || indeterminate;
+  if (presentational) {
+    return (
+      <span
+        aria-hidden
+        data-choice-mark
+        className={cn(
+          'oc-control-choice oc-control-ink group/checkbox relative flex shrink-0 self-center items-center justify-center rounded-[calc(4px*var(--oc-corners,1))] border outline-none',
+          boxSize,
+          '[--choice-border:color-mix(in_srgb,var(--foreground)_40%,var(--interactive-border))]',
+          'transition-[background-color,border-color,box-shadow] duration-150 ease-out motion-reduce:transition-none',
+          isOn
+            ? 'border-transparent bg-[var(--oc-control-solid)] text-[var(--oc-control-ink)]'
+            : 'border-[var(--choice-border)] bg-transparent',
+          disabled && 'opacity-50',
+          className,
+        )}
+      >
+        {isOn ? <Icon name={indeterminate ? 'subtract' : 'check'} className={cn(iconSize, iconClassName)} /> : null}
+      </span>
+    );
+  }
   return (
     <span className="contents" onClick={(event) => event.stopPropagation()}>
       <BaseCheckbox.Root

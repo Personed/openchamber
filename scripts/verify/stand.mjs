@@ -106,6 +106,37 @@ export const readStandSessions = async (apiUrl) => {
   }
 }
 
+/**
+ * Deleting a session is idempotent — a second DELETE answers 404 — so a
+ * gateway answer (502/503/504, the proxy deadline while a wedged turn is
+ * being aborted, say) or a timed-out attempt is retried instead of failing
+ * the reset: the first attempt may well have removed the session after the
+ * proxy gave up on it. Each attempt is bounded, so a hung delete costs
+ * seconds, not the proxy's four minutes.
+ */
+export const deleteStandSession = async (apiUrl, session, {
+  fetchImpl = fetch,
+  timeoutMs = 30_000,
+  attempts = 4,
+  delayMs = 1_000,
+} = {}) => {
+  const url = `${apiUrl}/api/session/${encodeURIComponent(session.id)}?directory=${encodeURIComponent(session.directory)}`
+  let lastFailure = null
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      const response = await fetchImpl(url, { method: "DELETE", signal: AbortSignal.timeout(timeoutMs) })
+      if (response.ok || response.status === 404) return
+      lastFailure = new Error(`Deleting session ${session.id} answered ${response.status}`)
+      if (![502, 503, 504].includes(response.status)) throw lastFailure
+    } catch (error) {
+      if (error === lastFailure) throw error
+      lastFailure = new Error(`Deleting session ${session.id} failed: ${error.message}`)
+    }
+    if (attempt < attempts) await wait(delayMs * attempt)
+  }
+  throw lastFailure
+}
+
 const assertIsolated = async (apiUrl) => {
   const response = await fetch(`${apiUrl}/api/session?directory=${encodeURIComponent(REPO_ROOT)}`).catch(() => null)
   const listed = response?.ok ? listedSessions(await response.json()) : null
@@ -584,8 +615,7 @@ const attachStand = (info) => {
     const foreign = sessions.filter((session) => !insideStand(session.directory))
     if (foreign.length) throw new Error(`The server on ${info.apiUrl} holds sessions outside ${info.root} (${foreign[0].directory}); it is not this stand, so nothing was deleted.`)
     for (const session of sessions) {
-      const response = await fetch(`${info.apiUrl}/api/session/${encodeURIComponent(session.id)}?directory=${encodeURIComponent(session.directory)}`, { method: "DELETE" })
-      if (!response.ok && response.status !== 404) throw new Error(`Deleting session ${session.id} answered ${response.status}`)
+      await deleteStandSession(info.apiUrl, session)
     }
     const failure = resetProject(info)
     // Sidebar folders, which the server keeps for every window. The Detailed

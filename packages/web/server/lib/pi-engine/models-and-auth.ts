@@ -13,7 +13,6 @@ import {
   type Context,
   type ImageContent,
   type Model,
-  type ModelThinkingLevel,
   type ModelsSimpleStreamOptions,
   type Provider,
   type TextContent,
@@ -25,6 +24,8 @@ import { readConfigLayers } from '../opencode/config-files.js';
 import { nextEngineId, toJsonObject } from './contracts.js';
 import type { PiEventHub } from './events.js';
 import { handleModelsAndAuthHttpRequest } from './models-routes.js';
+import { CredentialLabels, pruneStaleConfigProviders } from './credential-labels.js';
+import { extractAssistantText, isChatModel, normalizeCustomProviderApi, parseJsonObjectSafe, THINKING_VARIANTS, toModelThinkingLevel } from './model-helpers.js';
 import {
   OPENCODE_FREE_API_KEY,
   createOpenCodeFreeTierProvider,
@@ -59,64 +60,6 @@ export interface ConfigProviderMeta {
   headers?: JsonObject;
 }
 
-const THINKING_VARIANTS = new Set<ModelThinkingLevel>([
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-]);
-
-const toModelThinkingLevel = (variant: string | undefined): ModelThinkingLevel | undefined => {
-  if (!variant) return undefined;
-  switch (variant) {
-    case 'off':
-    case 'minimal':
-    case 'low':
-    case 'medium':
-    case 'high':
-    case 'xhigh':
-    case 'max':
-      return variant;
-    default:
-      return undefined;
-  }
-};
-
-const isChatModel = (model: AnyModel): model is Model<Api> =>
-  model.type !== 'image' && model.type !== 'classifier';
-
-const parseJsonObjectSafe = (value: string): JsonObject | null => {
-  const trimmed = value.trim();
-  const start = trimmed.indexOf('{');
-  const end = trimmed.lastIndexOf('}');
-  if (start === -1 || end <= start) return null;
-  try {
-    const parsed = JSON.parse(trimmed.slice(start, end + 1));
-    return isRecord(parsed) ? toJsonObject(parsed) : null;
-  } catch {
-    return null;
-  }
-};
-
-const extractAssistantText = (content: ReadonlyArray<TextContent | { type: string; text?: string }>): string => {
-  let out = '';
-  for (const block of content) {
-    if (block.type === 'text' && isString(block.text)) {
-      out += block.text;
-    }
-  }
-  return out;
-};
-
-const normalizeCustomProviderApi = (npmPkg: string | undefined): Api => {
-  if (npmPkg === '@ai-sdk/anthropic') return 'anthropic-messages';
-  if (npmPkg === '@ai-sdk/google' || npmPkg === '@ai-sdk/google-vertex') return 'google-generative-ai';
-  if (npmPkg === '@ai-sdk/mistral') return 'mistral-conversations';
-  return 'openai-completions';
-};
-
 export class PiModelsAndAuthRuntime {
   readonly agentDir: string;
   readonly authPath: string;
@@ -128,6 +71,8 @@ export class PiModelsAndAuthRuntime {
   private readonly runtimeApiKeys = new Map<string, string>();
   private readonly oauthAttempts = new Map<string, OAuthAttemptState>();
   private readonly configProviderMeta = new Map<string, { package?: string; settings?: JsonObject; headers?: JsonObject }>();
+  private readonly credentialLabels: CredentialLabels;
+  private readonly configProviderIdsByDirectory = new Map<string, Set<string>>();
   private configuredDefaultModel: { providerID: string; id: string } | null = null;
 
   private constructor(
@@ -143,6 +88,26 @@ export class PiModelsAndAuthRuntime {
     this.defaultDirectory = defaultDirectory;
     this.events = events;
     this.modelRuntime = modelRuntime;
+    this.credentialLabels = new CredentialLabels(agentDir);
+  }
+
+  credentialLabel(providerID: string, fallback: string): string {
+    return this.credentialLabels.label(providerID, fallback);
+  }
+
+  async setCredentialLabel(providerID: string, label: string, directory: string): Promise<boolean> {
+    const known = (await this.listWireCredentials()).some((c) => c.integrationID === providerID)
+      || this.runtimeApiKeys.has(providerID);
+    if (!known) return false;
+    this.credentialLabels.set(providerID, label);
+    this.events.emit('credential.updated', { integrationID: providerID, credentialID: `cred_${providerID}` }, { directory });
+    this.events.emit('integration.updated', {}, { directory });
+    return true;
+  }
+
+  async hasCredential(providerID: string): Promise<boolean> {
+    return (await this.listWireCredentials()).some((c) => c.integrationID === providerID)
+      || this.runtimeApiKeys.has(providerID);
   }
 
   static async create(options: PiModelsAndAuthOptions): Promise<PiModelsAndAuthRuntime> {
@@ -174,6 +139,7 @@ export class PiModelsAndAuthRuntime {
   async syncConfigProviders(directory?: string): Promise<void> {
     const targetDir = directory ?? this.defaultDirectory;
     const mergedProviders: Record<string, JsonObject> = {};
+    this.configuredDefaultModel = null;
 
     const collectProviders = (configObj: JsonObject): void => {
       const modelStr = asNonEmptyString(configObj.model);
@@ -220,7 +186,13 @@ export class PiModelsAndAuthRuntime {
       }
     }
 
-    if (Object.keys(mergedProviders).length === 0) return;
+    pruneStaleConfigProviders({
+      idsByDirectory: this.configProviderIdsByDirectory,
+      directory: targetDir,
+      currentIDs: Object.keys(mergedProviders),
+      unregister: (providerID) => this.modelRuntime.unregisterProvider(providerID),
+      forget: (providerID) => this.configProviderMeta.delete(providerID),
+    });
 
     for (const [providerId, rawConfig] of Object.entries(mergedProviders)) {
       if (providerId === 'opencode') {
@@ -442,16 +414,16 @@ export class PiModelsAndAuthRuntime {
       connections.push({
         type: 'credential',
         id: `cred_${provider.id}`,
-        label: stored.type === 'oauth'
+        label: this.credentialLabel(provider.id, stored.type === 'oauth'
           ? (provider.auth.oauth?.signedInLabel ?? 'OAuth')
-          : 'API Key',
+          : 'API Key'),
         method: stored.type === 'oauth' ? 'oauth' : 'key',
       });
     } else if (this.runtimeApiKeys.has(provider.id)) {
       connections.push({
         type: 'credential',
         id: `cred_${provider.id}`,
-        label: 'API Key',
+        label: this.credentialLabel(provider.id, 'API Key'),
         method: 'key',
       });
     } else {
@@ -481,7 +453,7 @@ export class PiModelsAndAuthRuntime {
         out.push({
           id: `cred_${item.providerId}`,
           integrationID: item.providerId,
-          label: 'OAuth',
+          label: this.credentialLabel(item.providerId, 'OAuth'),
           active: true,
           value: {
             type: 'oauth',
@@ -495,7 +467,7 @@ export class PiModelsAndAuthRuntime {
         out.push({
           id: `cred_${item.providerId}`,
           integrationID: item.providerId,
-          label: 'API Key',
+          label: this.credentialLabel(item.providerId, 'API Key'),
           active: true,
           value: {
             type: 'key',

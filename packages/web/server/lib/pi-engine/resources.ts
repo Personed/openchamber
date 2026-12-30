@@ -20,6 +20,7 @@ import type { PiEventHub } from './events.js';
 import { PiFileWatchRuntime } from './file-watch.js';
 import { collectMarkdownFiles, stripFrontmatterBlock } from './markdown-resources.js';
 import { collectMcpServerConfigs, probeMcpServer } from './mcp-probe.js';
+import { splitGitPatch } from './snapshots.js';
 import type { PiModelsAndAuthRuntime } from './models-and-auth.js';
 import type { PiSessionRuntime } from './session-runtime.js';
 import type { ShellJobsRuntime } from './shell-jobs.js';
@@ -39,7 +40,7 @@ export interface PiResourcesDependencies {
 
 export class PiResourcesHandler {
   private readonly deps: PiResourcesDependencies;
-  private readonly mcpStatus = new Map<string, { status: 'connected' | 'disabled' | 'failed'; error?: string | undefined }>();
+  private readonly mcpStatus = new Map<string, { status: 'connected' | 'disabled' | 'failed' | 'needs_auth'; error?: string | undefined }>();
   private readonly projectOverrides = new Map<string, JsonObject>();
   private readonly fileWatch: PiFileWatchRuntime;
 
@@ -260,28 +261,27 @@ export class PiResourcesHandler {
     return out;
   }
 
+  private mcpStatusKey(directory: string, name: string): string {
+    return `${directory}\0${name}`;
+  }
+
   private async listMcpServers(directory: string): Promise<JsonObject[]> {
     const configs = collectMcpServerConfigs(directory);
     const out: JsonObject[] = [];
     for (const cfg of configs) {
-      if (cfg.disabled) {
-        this.mcpStatus.set(cfg.name, { status: 'disabled' });
+      const key = this.mcpStatusKey(directory, cfg.name);
+      if (cfg.disabled || cfg.policyDenied) {
+        this.mcpStatus.set(key, { status: 'disabled' });
         out.push({ name: cfg.name, status: { status: 'disabled' } });
         continue;
       }
-      if (cfg.policyDenied) {
-        const denied = { status: 'disabled' as const };
-        this.mcpStatus.set(cfg.name, denied);
-        out.push({ name: cfg.name, status: { status: 'disabled' } });
-        continue;
-      }
-      const existing = this.mcpStatus.get(cfg.name);
+      const existing = this.mcpStatus.get(key);
       if (existing && existing.status === 'disabled') {
         out.push({ name: cfg.name, status: { status: 'disabled' } });
         continue;
       }
       const probed = await probeMcpServer(cfg, directory);
-      this.mcpStatus.set(cfg.name, probed);
+      this.mcpStatus.set(key, probed);
       const statusObj: JsonObject = { status: probed.status };
       if (probed.error) statusObj.error = probed.error;
       out.push({ name: cfg.name, status: statusObj });
@@ -327,9 +327,38 @@ export class PiResourcesHandler {
     }
 
     if (req.method === 'POST' && pathname === '/api/location/reload') {
+      this.mcpStatus.clear();
       await this.deps.models.syncConfigProviders(directory);
       this.deps.events.emit('config.updated', {}, { directory });
       res.status(204).end();
+      return true;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/pty') {
+      res.json({ location, data: [] });
+      return true;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/reference') {
+      res.json({ location, data: [] });
+      return true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/debug/heap-dump') {
+      const { writeHeapSnapshot } = await import('node:v8');
+      const snapshotPath = writeHeapSnapshot();
+      const memory = process.memoryUsage();
+      res.json({
+        path: snapshotPath,
+        pid: process.pid,
+        memory: {
+          rss: memory.rss,
+          heapTotal: memory.heapTotal,
+          heapUsed: memory.heapUsed,
+          external: memory.external,
+          arrayBuffers: memory.arrayBuffers,
+        },
+      });
       return true;
     }
 
@@ -479,7 +508,7 @@ export class PiResourcesHandler {
           return true;
         }
         const probed = await probeMcpServer(cfg, directory);
-        this.mcpStatus.set(serverName, probed);
+        this.mcpStatus.set(this.mcpStatusKey(directory, serverName), probed);
         this.deps.events.emit('mcp.status.changed', { server: serverName }, { directory });
         if (probed.status === 'failed') {
           res.status(502).json({ error: probed.error ?? 'Failed to connect to MCP server' });
@@ -489,7 +518,12 @@ export class PiResourcesHandler {
         return true;
       }
       if (action === 'disconnect' || req.method === 'DELETE') {
-        this.mcpStatus.set(serverName, { status: 'disabled' });
+        const cfg = collectMcpServerConfigs(directory).find((item) => item.name === serverName);
+        if (!cfg) {
+          res.status(404).json({ error: `MCP server ${serverName} not found` });
+          return true;
+        }
+        this.mcpStatus.set(this.mcpStatusKey(directory, serverName), { status: 'disabled' });
       }
       this.deps.events.emit('mcp.status.changed', { server: serverName }, { directory });
       res.status(204).end();
@@ -597,35 +631,103 @@ export class PiResourcesHandler {
     }
 
     if (req.method === 'GET' && pathname === '/api/vcs/status') {
-      const raw = (await this.runGit(directory, ['status', '--porcelain'])) ?? '';
+      const [raw, numstat] = await Promise.all([
+        this.runGit(directory, ['status', '--porcelain']),
+        this.runGit(directory, ['diff', 'HEAD', '-M', '--numstat']),
+      ]);
+      const counts = new Map<string, { additions: number; deletions: number }>();
+      for (const line of (numstat ?? '').split('\n')) {
+        const [addStr, delStr, rawFile] = line.split('\t');
+        if (!rawFile) continue;
+        const file = rawFile.includes(' => ')
+          ? rawFile.replace(/\{[^{}]* => ([^{}]*)\}/, '$1').split(' => ').pop() ?? rawFile
+          : rawFile;
+        counts.set(file, {
+          additions: Number.parseInt(addStr ?? '0', 10) || 0,
+          deletions: Number.parseInt(delStr ?? '0', 10) || 0,
+        });
+      }
       const files: JsonObject[] = [];
-      for (const line of raw.split('\n')) {
+      for (const line of (raw ?? '').split('\n')) {
         if (!line.trim()) continue;
         const code = line.slice(0, 2);
-        const file = line.slice(3).trim();
+        const file = line.slice(3).trim().split(' -> ').pop() ?? '';
+        if (!file) continue;
         const status = code.includes('D') ? 'deleted' : (code.includes('A') || code.includes('?') ? 'added' : 'modified');
-        files.push({ file, additions: 0, deletions: 0, status });
+        let additions = counts.get(file)?.additions ?? 0;
+        const deletions = counts.get(file)?.deletions ?? 0;
+        if (code.includes('?')) {
+          try {
+            const content = fs.readFileSync(path.resolve(directory, file), 'utf8');
+            additions = content.length === 0 ? 0 : content.split('\n').length - (content.endsWith('\n') ? 1 : 0);
+          } catch {
+            additions = 0;
+          }
+        }
+        files.push({ file, additions, deletions, status });
       }
       res.json({ location, data: files });
       return true;
     }
 
     if (req.method === 'GET' && pathname === '/api/vcs/diff') {
-      const raw = (await this.runGit(directory, ['diff', '--numstat'])) ?? '';
+      const mode = asNonEmptyString(req.query?.mode) ?? 'working';
+      const base = asNonEmptyString(req.query?.base) ?? undefined;
+      const contextRaw = req.query?.context;
+      const context = isString(contextRaw) ? Number.parseInt(contextRaw, 10) : undefined;
+      const contextArgs = context !== undefined && Number.isFinite(context) && context >= 0
+        ? [`--unified=${Math.floor(context)}`]
+        : [];
+      const range = mode === 'committed'
+        ? ['HEAD~1', 'HEAD']
+        : mode === 'branch' && base
+          ? [`${base}...HEAD`]
+          : ['HEAD'];
+      const [raw, nameStatus, fullPatch] = await Promise.all([
+        this.runGit(directory, ['diff', '-M', '--numstat', ...range]),
+        this.runGit(directory, ['diff', '-M', '--name-status', ...range]),
+        this.runGit(directory, ['diff', '-M', ...contextArgs, ...range]),
+      ]);
+      const patchByFile = splitGitPatch(fullPatch ?? '');
+      const statusByFile = new Map<string, string>();
+      for (const line of (nameStatus ?? '').split('\n')) {
+        if (!line.trim()) continue;
+        const parts = line.split('\t');
+        const file = parts.length > 2 ? parts[2] : parts[1];
+        if (!file) continue;
+        statusByFile.set(file, parts[0]?.startsWith('A') ? 'added' : parts[0]?.startsWith('D') ? 'deleted' : 'modified');
+      }
       const diffs: JsonObject[] = [];
-      for (const line of raw.split('\n')) {
+      for (const line of (raw ?? '').split('\n')) {
         const trimmed = line.trim();
         if (!trimmed) continue;
-        const [addStr, delStr, file] = trimmed.split('\t');
-        if (!file) continue;
-        const patch = (await this.runGit(directory, ['diff', '--', file])) ?? '';
+        const [addStr, delStr, rawFile] = trimmed.split('\t');
+        if (!rawFile) continue;
+        const file = rawFile.includes(' => ')
+          ? rawFile.replace(/\{[^{}]* => ([^{}]*)\}/, '$1').split(' => ').pop() ?? rawFile
+          : rawFile;
         diffs.push({
           file,
-          patch,
+          patch: patchByFile.get(file) ?? '',
           additions: Number.parseInt(addStr ?? '0', 10) || 0,
           deletions: Number.parseInt(delStr ?? '0', 10) || 0,
-          status: 'modified',
+          status: statusByFile.get(file) ?? 'modified',
         });
+      }
+      if (mode === 'working' && req.query?.untracked) {
+        const untrackedRaw = (await this.runGit(directory, ['ls-files', '--others', '--exclude-standard'])) ?? '';
+        for (const file of untrackedRaw.split('\n').map((l) => l.trim()).filter(Boolean)) {
+          const patch = await execFileAsync('git', ['diff', '--no-index', ...contextArgs, '--', '/dev/null', file], { cwd: directory, maxBuffer: 64 * 1024 * 1024 })
+            .then(({ stdout }) => stdout)
+            .catch((error: { stdout?: string }) => error.stdout ?? '');
+          diffs.push({
+            file,
+            patch,
+            additions: patch.split('\n').filter((l) => l.startsWith('+') && !l.startsWith('+++')).length,
+            deletions: 0,
+            status: 'added',
+          });
+        }
       }
       res.json({ location, data: diffs });
       return true;

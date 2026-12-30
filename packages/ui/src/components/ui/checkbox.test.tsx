@@ -22,6 +22,23 @@ afterAll(() => {
   browser.close();
 });
 
+describe('Checkbox presentational mark', () => {
+  test('renders no nested button or checkbox role', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<Checkbox checked onChange={() => {}} presentational />));
+      expect(container.querySelector('button')).toBeNull();
+      expect(container.querySelector('[role="checkbox"]')).toBeNull();
+      expect(container.querySelector('[data-choice-mark]')).not.toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+});
+
 describe('Checkbox inside a clickable parent', () => {
   test('a click on the box toggles once and never reaches the parent', async () => {
     const container = document.createElement('div');

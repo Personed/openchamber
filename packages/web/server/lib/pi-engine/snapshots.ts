@@ -51,59 +51,84 @@ export const listChangedFilesBetweenTrees = async (
 ): Promise<string[]> => {
   if (startTree === endTree) return [];
   try {
-    const { stdout } = await execFileAsync('git', ['diff-tree', '-r', '--name-only', startTree, endTree], { cwd: directory });
-    return stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    const { stdout } = await execFileAsync('git', ['diff-tree', '-r', '-M', '--name-status', startTree, endTree], { cwd: directory });
+    const files = new Set<string>();
+    for (const line of stdout.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      for (const file of line.split('\t').slice(1)) {
+        if (file) files.add(file);
+      }
+    }
+    return Array.from(files);
   } catch {
     return [];
   }
+};
+
+export const splitGitPatch = (patch: string): Map<string, string> => {
+  const sections = new Map<string, string>();
+  if (!patch) return sections;
+  for (const section of patch.split(/(?=^diff --git )/m)) {
+    if (!section.startsWith('diff --git ')) continue;
+    const renameTo = section.match(/^rename to (.+)$/m)?.[1]?.trim();
+    const plusPath = section.match(/^\+\+\+ b\/(.+)$/m)?.[1]?.trim();
+    const header = section.match(/^diff --git a\/(.+?) b\/(.+)$/m);
+    const file = renameTo ?? (plusPath && plusPath !== '/dev/null' ? plusPath : header?.[2]?.trim());
+    if (file) sections.set(file, section.endsWith('\n') ? section : `${section}\n`);
+  }
+  return sections;
 };
 
 export const diffGitTrees = async (
   directory: string,
   startTree: string,
   endTree: string,
+  context?: number,
 ): Promise<JsonObject[]> => {
   if (startTree === endTree) return [];
   try {
     const { stdout: statOut } = await execFileAsync(
       'git',
-      ['diff-tree', '-r', '--numstat', startTree, endTree],
+      ['diff-tree', '-r', '-M', '--numstat', startTree, endTree],
       { cwd: directory },
     );
     const { stdout: nameStatusOut } = await execFileAsync(
       'git',
-      ['diff-tree', '-r', '--name-status', startTree, endTree],
+      ['diff-tree', '-r', '-M', '--name-status', startTree, endTree],
       { cwd: directory },
     );
     const statusByFile = new Map<string, 'added' | 'deleted' | 'modified'>();
     for (const line of nameStatusOut.split(/\r?\n/)) {
       if (!line.trim()) continue;
-      const [code, file] = line.split('\t');
+      const parts = line.split('\t');
+      const code = parts[0];
+      const file = parts.length > 2 ? parts[2] : parts[1];
       if (!file) continue;
       if (code?.startsWith('A')) statusByFile.set(file, 'added');
       else if (code?.startsWith('D')) statusByFile.set(file, 'deleted');
       else statusByFile.set(file, 'modified');
     }
 
+    const contextArgs = context !== undefined && Number.isFinite(context) && context >= 0
+      ? [`--unified=${Math.floor(context)}`]
+      : [];
+    const { stdout: fullPatch } = await execFileAsync(
+      'git',
+      ['diff', '-M', ...contextArgs, startTree, endTree],
+      { cwd: directory, maxBuffer: 64 * 1024 * 1024 },
+    ).catch(() => ({ stdout: '' }));
+    const patchByFile = splitGitPatch(fullPatch);
     const diffs: JsonObject[] = [];
     for (const line of statOut.split(/\r?\n/)) {
       if (!line.trim()) continue;
-      const [addStr, delStr, file] = line.split('\t');
-      if (!file) continue;
-      let patch = '';
-      try {
-        const { stdout: patchOut } = await execFileAsync(
-          'git',
-          ['diff', startTree, endTree, '--', file],
-          { cwd: directory },
-        );
-        patch = patchOut;
-      } catch {
-        patch = '';
-      }
+      const [addStr, delStr, rawFile] = line.split('\t');
+      if (!rawFile) continue;
+      const file = rawFile.includes(' => ')
+        ? rawFile.replace(/\{[^{}]* => ([^{}]*)\}/, '$1').split(' => ').pop() ?? rawFile
+        : rawFile;
       diffs.push({
         file,
-        patch,
+        patch: patchByFile.get(file) ?? '',
         additions: Number.parseInt(addStr ?? '0', 10) || 0,
         deletions: Number.parseInt(delStr ?? '0', 10) || 0,
         status: statusByFile.get(file) ?? 'modified',
@@ -113,6 +138,53 @@ export const diffGitTrees = async (
   } catch {
     return [];
   }
+};
+
+export interface TurnSnapshotRange {
+  start: string;
+  end?: string;
+}
+
+export const resolveTurnSnapshotRange = (
+  messages: ReadonlyArray<JsonObject>,
+  from?: string,
+  to?: string,
+): TurnSnapshotRange | null => {
+  let startIdx = 0;
+  if (from) {
+    startIdx = messages.findIndex((m) => m.id === from);
+    if (startIdx === -1) return null;
+  } else {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i]?.type === 'user') {
+        startIdx = i;
+        break;
+      }
+    }
+  }
+  let endIdx = messages.length;
+  if (to) {
+    const toIdx = messages.findIndex((m) => m.id === to);
+    if (toIdx === -1 || toIdx < startIdx) return null;
+    endIdx = toIdx + 1;
+  } else {
+    for (let i = startIdx + 1; i < messages.length; i += 1) {
+      if (messages[i]?.type === 'user') {
+        endIdx = i;
+        break;
+      }
+    }
+  }
+  let start: string | undefined;
+  let end: string | undefined;
+  for (let i = startIdx; i < endIdx; i += 1) {
+    const snap = messages[i]?.snapshot;
+    if (!isRecord(snap)) continue;
+    if (!start && isString(snap.start)) start = snap.start;
+    if (isString(snap.end)) end = snap.end;
+  }
+  if (!start) return null;
+  return end ? { start, end } : { start };
 };
 
 export const restoreGitTree = async (directory: string, targetTree: string): Promise<string[]> => {

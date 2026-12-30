@@ -55,7 +55,7 @@ const QuestionForm: React.FC<{ run: WorkflowRun; question: WorkflowQuestion }> =
                   selected && 'bg-interactive-selection/20',
                 )}
               >
-                <span inert className="contents"><Radio checked={selected} onChange={toggle} disabled={sending} deselectable /></span>
+                <Radio checked={selected} onChange={toggle} disabled={sending} deselectable presentational />
                 <span dir="auto" className={cn('min-w-0 break-words typography-meta', selected ? 'text-foreground' : 'text-foreground/80')}>{option}</span>
               </button>
             );

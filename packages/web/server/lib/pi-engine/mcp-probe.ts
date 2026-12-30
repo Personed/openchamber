@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import type { JsonObject } from '../shared/json-values.js';
-import { isRecord, isString } from '../shared/object-guards.js';
+import { isNumber, isRecord, isString } from '../shared/object-guards.js';
 import { readConfigLayers } from '../opencode/config-files.js';
 
 export interface McpServerConfig {
@@ -11,10 +11,13 @@ export interface McpServerConfig {
   command?: string[] | undefined;
   url?: string | undefined;
   env?: Record<string, string> | undefined;
+  headers?: Record<string, string> | undefined;
+  cwd?: string | undefined;
+  startupTimeoutMs?: number | undefined;
 }
 
 export interface McpProbeResult {
-  status: 'connected' | 'failed';
+  status: 'connected' | 'failed' | 'needs_auth';
   error?: string | undefined;
 }
 
@@ -71,6 +74,16 @@ export const collectMcpServerConfigs = (directory: string): McpServerConfig[] =>
     if (command && command.length > 0) item.command = command;
     if (isString(raw.url)) item.url = raw.url;
     if (Object.keys(env).length > 0) item.env = env;
+    if (isRecord(raw.headers)) {
+      const headers: Record<string, string> = {};
+      for (const [k, v] of Object.entries(raw.headers)) {
+        if (isString(v)) headers[k] = v;
+      }
+      if (Object.keys(headers).length > 0) item.headers = headers;
+    }
+    if (isString(raw.cwd) && raw.cwd.trim()) item.cwd = raw.cwd;
+    const timeout = isRecord(raw.timeout) ? raw.timeout.startup : undefined;
+    if (isNumber(timeout) && timeout > 0) item.startupTimeoutMs = timeout;
     out.push(item);
   }
   return out;
@@ -90,6 +103,7 @@ export const probeMcpServer = async (
         headers: {
           'content-type': 'application/json',
           accept: 'application/json, text/event-stream',
+          ...config.headers,
         },
         body: JSON.stringify({
           jsonrpc: '2.0',
@@ -101,9 +115,12 @@ export const probeMcpServer = async (
             clientInfo: { name: 'openchamber', version: '1.0.0' },
           },
         }),
-        signal: AbortSignal.timeout(2500),
+        signal: AbortSignal.timeout(config.startupTimeoutMs ?? 2500),
       });
       await response.body?.cancel().catch(() => {});
+      if (response.status === 401 || response.status === 403) {
+        return { status: 'needs_auth', error: 'Authorization required' };
+      }
       if (!response.ok) {
         return { status: 'failed', error: `HTTP ${response.status}` };
       }
@@ -139,14 +156,14 @@ export const probeMcpServer = async (
     };
 
     const child = spawn(bin, args, {
-      cwd: directory,
+      cwd: config.cwd ?? directory,
       env: config.env ? { ...process.env, ...config.env } : process.env,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 
     const timer = setTimeout(() => {
       finish({ status: 'failed', error: 'MCP initialize timed out' });
-    }, 2500);
+    }, config.startupTimeoutMs ?? 2500);
 
     child.on('error', (err) => {
       finish({ status: 'failed', error: err.message });
