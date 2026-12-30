@@ -2941,8 +2941,9 @@ describe('dispatch results runtime', () => {
       openCode.state.syntheticStatus = Array.from({ length: 10_000 }, () => 500);
       pass(30 * 60_000);
       await vi.waitFor(() => expect(runtime.pending()[0].checkIn).toBeDefined());
-      openCode.state.syntheticStatus = [];
       end(waitingOnVerify, 'Still waiting');
+      await vi.waitFor(() => expect(runtime.pending()[0]).not.toHaveProperty('checkIn'));
+      openCode.state.syntheticStatus = [];
       await reaches('ses_parent', 2);
       expect(sentTo('ses_child')).toEqual([]);
       await vi.waitFor(() => expect(runtime.pending()).toEqual([expect.objectContaining({ waiting: expect.objectContaining({ checkIns: 0 }) })]));
