@@ -1,12 +1,12 @@
 import { ClientError, OpenCode } from '@opencode/client';
-import { isSupportedOpenCodeVersion, readOpenCodeInfo } from '../../web/server/lib/opencode/compatibility.js';
+import { isSupportedEngineInfo, readOpenCodeInfo } from '../../web/server/lib/opencode/compatibility.js';
 import { z } from 'zod';
 import type { ConnectionStatus, OpenCodeManager } from './opencode';
 
 const API_URL_WAIT_TIMEOUT_MS = 30000;
 const EXTERNAL_PROBE_TIMEOUT_MS = 3000;
 const openCodeVersion = z.string().regex(/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/);
-const infoSchema = z.object({ version: openCodeVersion });
+const infoSchema = z.object({ version: openCodeVersion, engine: z.string().optional() });
 const legacyInfoSchema = z.object({ version: openCodeVersion.startsWith('1.'), healthy: z.boolean() });
 const notFoundSchema = z.object({ status: z.literal(404) });
 
@@ -96,8 +96,8 @@ export async function waitForManagedOpenCodeReadiness(
       });
 
       const body = await readOpenCodeInfo(res);
-      if (body && isSupportedOpenCodeVersion(body.version)) {
-        return { ok: true, baseUrl, elapsedMs: Date.now() - start, attempts, version: body.version };
+      if (isSupportedEngineInfo(body)) {
+        return { ok: true, baseUrl, elapsedMs: Date.now() - start, attempts, version: body?.version ?? null };
       }
     } catch {
       // ignore

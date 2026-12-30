@@ -15,13 +15,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@effect/platform-node": "4.1.0",
     "@electron/rebuild": "4.2.1",
-    "@opencode/plugin": "2.6.7",
-    "@opencode/schema": "2.6.7",
-    "@opencode/server": "2.6.7",
-    "@opencode/util": "2.6.7",
-    "effect": "4.1.0",
     "electron": "45.8.1",
     "electron-builder": "26.8.1",
     "node-abi": "4.43.0"
@@ -31,7 +25,6 @@
   ],
   "desktopPrerequisites": [
     "Electron runtime dependencies installed via bun install",
-    "Bun available for bundling the OpenCode server",
     "macOS: Xcode + build tools for notarized packaging",
     "Windows: NSIS installed for installer creation",
     "Linux: native x64 or arm64 host (no cross-arch packaging); FUSE/libfuse2 to launch AppImage files directly"
@@ -41,11 +34,8 @@
     "build:web-assets": "node ./scripts/build-web-assets.mjs",
     "build": "bun -e \"process.exit(0)\"",
     "ensure:electron": "node ./scripts/ensure-electron.mjs",
-    "prepare:opencode-server": "bun ./scripts/prepare-opencode-server.mjs",
     "prepare:ripgrep": "node ./scripts/prepare-ripgrep.mjs",
     "build:notifier": "node ./scripts/build-notifier.mjs",
-    "verify:opencode-server": "node ./scripts/verify-opencode-server.mjs --staged",
-    "verify:opencode-server:packaged": "node ./scripts/verify-opencode-server.mjs --packaged",
     "verify:linux-appimage": "node ./scripts/verify-linux-appimage.mjs",
     "bundle:main": "bun ./scripts/bundle-main.mjs --bundle-web-server",
     "generate:macos-icon": "node ./scripts/generate-macos-icon-assets.cjs",
@@ -56,7 +46,7 @@
     "test:linux-desktop": "node --test ./linux-autostart.test.mjs ./linux-desktop-entry.test.mjs && node ./scripts/smoke-linux-app-discovery.mjs && node ./scripts/smoke-path-open-utils.mjs",
     "updater:e2e:fixture": "node ./scripts/updater-e2e-fixture.mjs",
     "verify:update-manifest": "node ./scripts/verify-update-manifest.mjs",
-    "package": "bun run build:web-assets && bun run prepare:opencode-server && bun run prepare:ripgrep && bun run build:notifier && bun run bundle:main && bun run rebuild:native && node ./scripts/package.mjs",
+    "package": "bun run build:web-assets && bun run prepare:ripgrep && bun run build:notifier && bun run bundle:main && bun run rebuild:native && node ./scripts/package.mjs",
     "finalize:latest-yml": "node ./scripts/finalize-latest-yml.mjs",
     "type-check": "node --check ./entry.mjs && node --check ./early-startup.mjs && node --check ./linux-window-blur-start.mjs && node --check ./main.mjs && node --check ./preload.cjs && node --check ./browser-panel-preload.cjs",
     "lint": "oxlint -c ../../oxlint.config.ts --report-unused-disable-directives --ignore-pattern 'resources/**' ."
@@ -127,10 +117,6 @@
       {
         "from": "resources/icons/tray",
         "to": "icons/tray"
-      },
-      {
-        "from": "resources/opencode-server",
-        "to": "opencode-server"
       },
       {
         "from": "resources/ripgrep",

@@ -177,7 +177,6 @@ jobs:
               bun run --cwd packages/electron test
               bun run --cwd packages/electron test:architecture
               bun run --cwd packages/electron test:updater
-              cd packages/web && node --test opencode-server/*.test.mjs
           - name: ui 1/3
             run: bun run --cwd packages/ui test --shard 1/3
           - name: ui 2/3

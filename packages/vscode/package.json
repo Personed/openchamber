@@ -349,7 +349,8 @@
   "scripts": {
     "vscode:prepublish": "bun run build",
     "build": "bun run build:extension && bun run build:webview",
-    "build:extension": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --minify --main-fields=module,main",
+    "build:pi-engine": "esbuild ../web/server/lib/pi-engine/server.ts --bundle --outfile=dist/pi-engine.mjs --format=esm --platform=node --minify --main-fields=module,main --banner:js=\"import { createRequire as __ocCreateRequire } from 'module'; const require = __ocCreateRequire(import.meta.url);\"",
+    "build:extension": "bun run build:pi-engine && esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --minify --main-fields=module,main",
     "build:webview": "VITE_OPENCODE_URL=/api vite build",
     "dev": "concurrently -n \"ext,web\" -c \"cyan,magenta\" \"bun run watch:extension\" \"bun run dev:webview\"",
     "dev:webview": "vite --host localhost --port 5173 --strictPort",
@@ -373,6 +374,9 @@
     "vite": "8.4.4"
   },
   "dependencies": {
+    "@earendil-works/pi-agent-core": "1.12.0",
+    "@earendil-works/pi-ai": "1.12.0",
+    "@earendil-works/pi-coding-agent": "1.12.0",
     "@openchamber/ui": "workspace:*",
     "@opencode/client": "2.6.7",
     "adm-zip": "0.6.1",

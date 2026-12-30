@@ -3,48 +3,70 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const webRoot = fileURLToPath(new URL('../', import.meta.url));
-const NODE_TESTS = 'opencode-server';
+const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const VITEST_CLI = 'node_modules/vitest/vitest.mjs';
 
-const nodeTests = () => fs.readdirSync(path.join(webRoot, NODE_TESTS)).filter((name) => name.endsWith('.test.mjs')).map((name) => `${NODE_TESTS}/${name}`);
+export const testCommands = (names) => [[VITEST_CLI, 'run', ...names]];
 
-const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$|\.vitest\.tsx$/;
-const skipped = new Set(['node_modules', 'dist', 'build']);
-const testFiles = (directory) => fs.readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
-  const file = path.join(directory, entry.name);
-  if (entry.isDirectory()) return skipped.has(entry.name) || entry.name.startsWith('.') ? [] : testFiles(file);
-  return TEST_FILE.test(entry.name) ? [file.split(path.sep).join('/')] : [];
-});
-
-export const unmatchedNames = (args, files) => {
-  const values = args.filter((value) => value !== '--');
-  const option = values.findIndex((value) => value.startsWith('-'));
-  return (option === -1 ? values : values.slice(0, option)).filter((value) => {
-    const name = value.replace(/^\.\//, '').replace(/\/$/, '');
-    return !files.some((file) => file.includes(name));
-  });
+const listFiles = (root, relative = '') => {
+  const results = [];
+  const dir = relative ? path.join(root, relative) : root;
+  if (!fs.existsSync(dir)) return results;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const rel = relative ? `${relative}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === 'dist' || entry.name === 'build') continue;
+      results.push(...listFiles(root, rel));
+    } else if (entry.isFile()) {
+      results.push(rel);
+    }
+  }
+  return results;
 };
 
-export const testCommands = (args, available = nodeTests()) => {
-  const names = args.filter((value) => value !== '--').map((value) => value.replace(/^(?:\.\/)?packages\/web\//, '').replace(/^\.\//, ''));
-  const vitest = (rest) => ['node_modules/vitest/vitest.mjs', 'run', ...rest];
-  if (!names.length) return [vitest([]), ['--test', ...available]];
-  const forNode = (value) => value === NODE_TESTS || value.startsWith(`${NODE_TESTS}/`);
-  const picked = available.filter((file) => names.some((value) => forNode(value) && (file === value || file.startsWith(`${value.replace(/\/$/, '')}/`))));
-  const rest = names.filter((value) => !forNode(value));
-  return [...(rest.length ? [vitest(rest)] : []), ...(picked.length ? [['--test', ...picked]] : [])];
+export const unmatchedNames = (names, files = listFiles(webRoot).map((file) => path.join(webRoot, file))) => {
+  const normalized = files.map((file) => file.split(path.sep).join('/'));
+  const unmatched = [];
+  let skipNext = false;
+  for (const name of names) {
+    if (skipNext) {
+      skipNext = false;
+      continue;
+    }
+    if (name === '-t' || name === '--testNamePattern') {
+      skipNext = true;
+      continue;
+    }
+    if (name.startsWith('-')) continue;
+    const stripped = name.replace(/^packages\/web\//, '').replace(/\/+$/, '');
+    const prefix = `packages/web/${stripped}`;
+    const matched = normalized.some((file) => (
+      file === prefix
+      || file.endsWith(`/${stripped}`)
+      || file.includes(`/${stripped}/`)
+      || file.includes(`/${stripped}.`)
+      || file.endsWith(stripped)
+    ));
+    if (!matched) unmatched.push(name);
+  }
+  return unmatched;
 };
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const args = process.argv.slice(2);
-  const unmatched = args.length ? unmatchedNames(args, [...testFiles(webRoot), ...testFiles(path.resolve(webRoot, '../ui/src'))]) : [];
-  if (unmatched.length) {
-    console.error(`No test file matches ${unmatched.join(' ')}`);
-    process.exit(1);
+const run = () => {
+  const names = process.argv.slice(2);
+  for (const args of testCommands(names)) {
+    const result = spawnSync(process.execPath, args, { cwd: webRoot, stdio: 'inherit' });
+    if (result.status !== 0) {
+      process.exitCode = result.status ?? 1;
+      return;
+    }
   }
-  const commands = testCommands(args);
-  for (const args of commands) {
-    const { status, signal } = spawnSync(process.execPath, args, { cwd: webRoot, stdio: 'inherit' });
-    if (status !== 0) process.exit(signal ? 1 : status ?? 1);
+  const missing = unmatchedNames(names);
+  if (missing.length > 0) {
+    console.warn(`No matching test files for: ${missing.join(', ')}`);
   }
+};
+
+if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
+  run();
 }

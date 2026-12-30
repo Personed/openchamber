@@ -35,7 +35,7 @@ describe.skipIf(!PACKED_ENABLED)('development build inside a space: docker (live
   beforeAll(async () => {
     directory = fs.mkdtempSync(path.join(os.tmpdir(), 'openchamber-packed-test-'));
     const tarballs = await packLocalTools({ runCommand, outputDirectory: directory });
-    const toolsSource = createPackedToolsSource({ ...tarballs, openCodeVersion: readHostToolVersions().openCodeVersion });
+    const toolsSource = createPackedToolsSource({ ...tarballs, piVersion: readHostToolVersions().piVersion });
     ({ place, host, dispose } = createLiveDockerPlace({ toolsSource }));
     await place.create(spec);
   }, CREATE_TIMEOUT_MS);

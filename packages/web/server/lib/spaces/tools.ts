@@ -44,7 +44,7 @@ const requireRevision = (value: string) => {
   return value;
 };
 
-const openCodePackages = <Version>(version: Version) => ({ '@opencode/cli': version, '@opencode/plugin': version });
+const piPackages = <Version>(version: Version) => ({ '@earendil-works/pi-coding-agent': version });
 
 const RUNTIME_PACKAGES = Object.freeze({ bun: '1.4.4', pnpm: '12.11.2' });
 
@@ -60,30 +60,30 @@ export function readHostToolVersions(packageJsonUrl = webPackagePaths.packageJso
   const dependencies: unknown = Object(isVersionManifest(fields) ? fields.dependencies : undefined);
   return {
     webVersion: requireVersion(isVersionManifest(fields) ? fields.version : undefined, '@openchamber/web'),
-    openCodeVersion: requireVersion(isVersionDependencies(dependencies) ? dependencies['@opencode/client'] : undefined, 'OpenCode'),
+    piVersion: requireVersion(isVersionDependencies(dependencies) ? dependencies['@earendil-works/pi-coding-agent'] : undefined, 'Pi'),
   };
 }
 
 const isVersionManifest = (value: unknown): value is { version?: unknown; dependencies?: unknown } => value instanceof Object;
-const isVersionDependencies = (value: unknown): value is { '@opencode/client'?: unknown } => value instanceof Object;
+const isVersionDependencies = (value: unknown): value is { '@earendil-works/pi-coding-agent'?: unknown } => value instanceof Object;
 
-export function createRegistryToolsSource({ webVersion, openCodeVersion, revision = '' }: { webVersion: unknown; openCodeVersion: unknown; revision?: string }) {
+export function createRegistryToolsSource({ webVersion, piVersion, revision = '' }: { webVersion: unknown; piVersion: unknown; revision?: string }) {
   const files: ToolsFile[] = [];
   const packages = {
     '@openchamber/web': requireVersion(webVersion, '@openchamber/web'),
-    ...openCodePackages(requireVersion(openCodeVersion, 'OpenCode')),
+    ...piPackages(requireVersion(piVersion, 'Pi')),
     ...RUNTIME_PACKAGES,
   };
   return finishSource({
     kind: 'registry',
-    description: `web ${webVersion}, opencode ${openCodeVersion}`,
+    description: `web ${webVersion}, pi ${piVersion}`,
     canonical: { kind: 'registry', packages, revision: requireRevision(revision) },
     packageJson: packageJsonText({ dependencies: packages }),
     files,
   });
 }
 
-export function createPackedToolsSource({ webTarballPath, sdkTarballPath, openCodeVersion, revision = '' }: { webTarballPath: string; sdkTarballPath: string; openCodeVersion: unknown; revision?: string }) {
+export function createPackedToolsSource({ webTarballPath, sdkTarballPath, piVersion, revision = '' }: { webTarballPath: string; sdkTarballPath: string; piVersion: unknown; revision?: string }) {
   const read = (filePath: string, what: string) => {
     try {
       return fs.readFileSync(filePath);
@@ -95,7 +95,7 @@ export function createPackedToolsSource({ webTarballPath, sdkTarballPath, openCo
     { name: WEB_TARBALL_NAME, bytes: read(webTarballPath, 'web') },
     { name: SDK_TARBALL_NAME, bytes: read(sdkTarballPath, 'sdk') },
   ];
-  const packages = { ...openCodePackages(requireVersion(openCodeVersion, 'OpenCode')), ...RUNTIME_PACKAGES };
+  const packages = { ...piPackages(requireVersion(piVersion, 'Pi')), ...RUNTIME_PACKAGES };
   return finishSource({
     kind: 'packed',
     description: 'development build',

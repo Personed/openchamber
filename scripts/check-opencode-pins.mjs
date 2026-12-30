@@ -1,51 +1,66 @@
 #!/usr/bin/env node
-// OpenCode is pinned in three manifests: the UI's client in the root
-// package.json, the server the desktop app bundles in packages/electron, and the
-// server @openchamber/web bundles (the npm package and the Docker image, which
-// builds packages/web). A bump that moves one and leaves another behind ships
-// two OpenCode versions. `scripts/check-opencode-pins.test.mjs` runs this
-// against the real tree, so a drift fails `bun run test`.
-import fs from 'node:fs';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.resolve(HERE, '..');
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-const readJson = (root, relativePath) => JSON.parse(fs.readFileSync(path.join(root, relativePath), 'utf8'));
+const readJson = (relativePath) => JSON.parse(readFileSync(path.join(ROOT, relativePath), 'utf8'));
 
 export const readOpencodePins = (root = ROOT) => {
-  const rootPackage = readJson(root, 'package.json');
-  const electronPackage = readJson(root, 'packages/electron/package.json');
-  const webPackage = readJson(root, 'packages/web/package.json');
+  const read = (relativePath) => JSON.parse(readFileSync(path.join(root, relativePath), 'utf8'));
+  const rootPackage = read('package.json');
+  const webPackage = read('packages/web/package.json');
+  const uiPackage = read('packages/ui/package.json');
+  const vscodePackage = read('packages/vscode/package.json');
   return {
     workspaceClient: rootPackage.dependencies?.['@opencode/client'] ?? null,
-    desktopServer: electronPackage.devDependencies?.['@opencode/server'] ?? null,
-    webServer: webPackage.devDependencies?.['@opencode/server'] ?? webPackage.dependencies?.['@opencode/server'] ?? null,
+    webClient: webPackage.dependencies?.['@opencode/client'] ?? null,
+    uiClient: uiPackage.dependencies?.['@opencode/client'] ?? null,
+    vscodeClient: vscodePackage.dependencies?.['@opencode/client'] ?? null,
+    webPiCodingAgent: webPackage.dependencies?.['@earendil-works/pi-coding-agent'] ?? null,
+    vscodePiCodingAgent: vscodePackage.dependencies?.['@earendil-works/pi-coding-agent'] ?? null,
   };
 };
 
-export const checkOpencodePins = (pins) => {
-  const names = Object.keys(pins);
-  const missing = names.filter((name) => !pins[name]);
+const checkGroup = (pins, keys) => {
+  const values = keys.map((key) => pins[key]);
+  const missing = keys.filter((key) => !pins[key]);
   if (missing.length > 0) {
     return { ok: false, reason: 'missing', missing, pins };
   }
-  const versions = new Set(names.map((name) => pins[name]));
-  if (versions.size > 1) {
+  const unique = new Set(values);
+  if (unique.size !== 1) {
     return { ok: false, reason: 'mismatch', pins };
   }
-  return { ok: true, pins };
+  return { ok: true, version: values[0], pins };
 };
 
-const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isDirectRun) {
+export const checkOpencodePins = (pins) => {
+  const clientCheck = checkGroup(pins, ['workspaceClient', 'webClient', 'uiClient', 'vscodeClient']);
+  if (!clientCheck.ok) return clientCheck;
+  const piCheck = checkGroup(pins, ['webPiCodingAgent', 'vscodePiCodingAgent']);
+  if (!piCheck.ok) return piCheck;
+  return {
+    ok: true,
+    version: clientCheck.version,
+    piVersion: piCheck.version,
+    pins,
+  };
+};
+
+const isDirectExecution = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isDirectExecution) {
+  const rootPkg = readJson('package.json');
   const result = checkOpencodePins(readOpencodePins());
-  if (result.ok) {
-    console.log(`OpenCode pins agree on ${result.pins.workspaceClient}`);
-  } else {
-    console.error('OpenCode pins disagree:', JSON.stringify(result.pins, null, 2));
-    console.error('Update package.json (@opencode/client), packages/electron/package.json and packages/web/package.json (@opencode/server) together.');
+  if (!result.ok) {
+    console.error(`Engine/client dependency pin check failed (${result.reason}): ${JSON.stringify(result.pins)}`);
+    console.error('Update package.json, packages/web/package.json, packages/ui/package.json, and packages/vscode/package.json together.');
     process.exit(1);
   }
+  if (!rootPkg.dependencies?.['@opencode/schema']) {
+    console.error('Missing @opencode/schema in root package.json');
+    process.exit(1);
+  }
+  console.log(`OpenCode wire client ${result.version} and Pi engine ${result.piVersion} pinned consistently.`);
 }

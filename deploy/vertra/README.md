@@ -8,7 +8,7 @@ It has 2,048 MB of RAM. Keep `ELECTRON_SKIP_BINARY_DOWNLOAD=1` and the private
 
 Merge a tested PR to `main`. The [Vertra workflow](https://github.com/Personed/openchamber/actions/workflows/vertra.yml) builds the web UI, server, CLI and SDK. The version comes from this directory's package.json. The source commit identifies the exact build, so later commits can keep the same version. Every pull request including a stacked change exercises packaging. For a push or manual run on `main` the release workflow also calls the full review suite on the same commit. The changed-file gate compares against the source recorded on `vertra-live`, including intervening commits from skipped releases. Publishing waits for both the package smoke and those checks. A skipped, failed or cancelled dependency stops promotion. Run the workflow on `main` to retry. PRs and manual runs on other branches cannot publish.
 
-The Linux runner installs the packaged app into a fresh directory before it tests the native OpenCode CLI, a real terminal, authentication and backup recovery. Only the serialized publish job has write access. It checks the running release and skips stale builds. The four files it commits to `vertra-live` are the release manifest, two launch scripts and the tested archive. The Vertra webhook delivers those files together. No Vertra key goes into GitHub.
+The Linux runner installs the packaged app into a fresh directory before it tests the built-in Pi engine, a real terminal, authentication and backup recovery. Only the serialized publish job has write access. It checks the running release and skips stale builds. The four files it commits to `vertra-live` are the release manifest, two launch scripts and the tested archive. The Vertra webhook delivers those files together. No Vertra key goes into GitHub.
 
 Vertra keeps the commands saved in the dashboard. Set them once in Settings → General, with Bun 1.4, package.json as the main file, and automatic deploy following `vertra-live`.
 
@@ -25,7 +25,7 @@ The first cutover requires a healthy baseline on `vertra-live`. Seed it from the
 
 The host checks the archive digest, installs the frozen dependencies into the inactive runtime directory and switches the `active` file only on success. Reserve `/app/deploy/production` for these files. Project data stays in `/app/openchamber-home`. A restart can briefly interrupt requests.
 
-The workflow expects two consecutive healthy responses from [the public service](https://openchamber.sp1.vertraweb.app/health), ten seconds apart. It checks the version, source commit and both OpenCode flags. After ten minutes without confirmation it pushes the previous release tree as a new commit, checks recovery and reports the failed rollout. A concurrent change to the deployment branch prevents an automatic overwrite.
+The workflow expects two consecutive healthy responses from [the public service](https://openchamber.sp1.vertraweb.app/health), ten seconds apart. It checks the version, source commit and readiness flags. After ten minutes without confirmation it pushes the previous release tree as a new commit, checks recovery and reports the failed rollout. A concurrent change to the deployment branch prevents an automatic overwrite.
 
 If the host stops receiving pushes, a runner stops during a rollout, or the preflight check detects a mismatch, compare the release manifest on `vertra-live` with `/health`. Check Vertra's Activities and Rollbacks tabs. Restore the last working code on the host if needed and reconcile the branch with that release before retrying. A whole snapshot restore also rolls back user data.
 
@@ -38,22 +38,9 @@ node deploy/vertra/stage.mjs "$stage" --manifests
 cp "$stage/bun.lock" deploy/vertra/bun.lock
 ```
 
-## Update OpenCode
+## Built-in Pi Engine
 
-The launcher seeds the native OpenCode CLI from the tested package into
-`/app/openchamber-home/.openchamber-vertra/bin/opencode` once. Later releases keep
-that executable. In Settings → OpenChamber → About, choose the OpenCode update
-and then Reload. The Vertra updater downloads the exact Linux x64 baseline
-package corresponding to the latest stable OpenCode 2 release from npm,
-verifies its published SHA-512 integrity and executable version, and atomically
-replaces the persistent executable. A failed download, invalid archive or
-version check does not change the current binary. It does not perform a global
-package-manager install or rebuild the OpenChamber UI on the host. Reload
-restarts the managed OpenCode server with the new binary.
-
-The runtime archive still contains the initial pinned binary for new
-installations. OpenChamber release rollback does not downgrade a separately
-updated OpenCode; the OpenCode version is managed independently.
+OpenChamber runs the built-in Pi engine (`@earendil-works/pi-coding-agent` and `@earendil-works/pi-ai`) in-process on Vertra without bundling or updating an external OpenCode binary. OpenCode remains available as a provider for free-tier models. Upgrades ship with OpenChamber releases.
 
 ## GitHub App project import
 

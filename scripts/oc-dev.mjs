@@ -61,7 +61,6 @@ Actions:
   start-web-dev                    Start web development loop
   mobile-tools                     Mobile build/sync/deploy helper menu
   start-electron-app               Start Electron app in dev mode
-  prepare-opencode-server          Bundle the OpenCode server for Electron
   build-electron-app               Build Electron app artifacts
   install-electron-app             macOS: build the app and replace /Applications/OpenChamber.app
                                    (asks first when the server restarts with sessions running;
@@ -233,8 +232,6 @@ function normalizeAction(action = '') {
     mobile: 'mobile-tools',
     'mobile-menu': 'mobile-tools',
     'electron-dev': 'start-electron-app',
-    'opencode-server': 'prepare-opencode-server',
-    'electron-opencode-server': 'prepare-opencode-server',
     'electron-build': 'build-electron-app',
     'electron-install': 'install-electron-app',
     'rebuild-desktop': 'install-electron-app',
@@ -556,16 +553,10 @@ async function chooseOpencodeConfigDir(options, config) {
 
 async function startElectronApp(options, config) {
   const env = devAppEnv(await chooseOpencodeConfigDir(options, config));
-  prepareOpenCodeServer();
   run('bun', ['run', 'electron:dev'], { env });
 }
 
-function prepareOpenCodeServer() {
-  step('Preparing bundled OpenCode server', () => run('bun', ['--filter', '@openchamber/electron', 'prepare:opencode-server']));
-}
-
 function buildElectronApp() {
-  prepareOpenCodeServer();
   run('bun', ['run', 'electron:build'], { env: isMac ? {} : { CSC_IDENTITY_AUTO_DISCOVERY: 'false' } });
   const distDir = path.join(repoRoot, 'packages/electron/dist');
   if (!existsSync(distDir) || !isMac) return;
@@ -721,7 +712,6 @@ async function chooseAction(config) {
     { value: 'start-web-dev', label: 'Start web dev' },
     { value: 'mobile-tools', label: 'Mobile tools' },
     { value: 'start-electron-app', label: 'Start Electron app' },
-    { value: 'prepare-opencode-server', label: 'Prepare bundled OpenCode server' },
     ...(isMac ? [{ value: 'install-electron-app', label: 'Rebuild desktop app', hint: 'replaces /Applications/OpenChamber.app and reopens it' }] : []),
     { value: 'build-electron-app', label: 'Build Electron app' },
     { value: 'start-vscode-extension', label: 'Start VS Code extension' },
@@ -765,9 +755,6 @@ async function main() {
       break;
     case 'start-electron-app':
       await startElectronApp(options, config);
-      break;
-    case 'prepare-opencode-server':
-      prepareOpenCodeServer();
       break;
     case 'build-electron-app':
       buildElectronApp();

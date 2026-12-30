@@ -66,22 +66,21 @@ describe('the managed OpenCode child behind a proxy', () => {
     return { proxied, direct, proxyUrl: `http://127.0.0.1:${proxy.address().port}`, program };
   };
 
-  it.skipIf(!nodeHonorsProxyEnv(process.versions.node))('sends its outbound requests through the proxy and keeps loopback direct', async () => {
-    const stand = await startStand();
-    const { env } = managedOpenCodeSpawnEnv({ PATH: process.env.PATH, http_proxy: stand.proxyUrl }, {
-      wrapperType: 'bundled-server',
-      nodeVersion: process.versions.node,
-      env: { ELECTRON_RUN_AS_NODE: '1' },
-    });
-    // The bundled server replaces Node's dispatcher before its first request.
-    const http1Fetch = new URL('../../../opencode-server/http1-fetch.mjs', import.meta.url).href;
-    const result = await runChild(env, ['-e', `import(${JSON.stringify(http1Fetch)}).then((module) => module.useHttp1ForFetch()).then(() => ${stand.program})`]);
-    expect(result.code, result.stderr).toBe(0);
-    const tunnels = Number(process.versions.undici.split('.')[0]) < 8;
-    const path = tunnels ? '/v1/chat' : 'http://models.proxy-test.invalid/v1/chat';
-    expect(JSON.parse(result.stdout)).toEqual({ outbound: `through the proxy: ${path}`, loopback: 'direct', loopback6: 'direct' });
-    expect(stand.proxied).toEqual([tunnels ? 'CONNECT models.proxy-test.invalid:80' : path]);
-    expect(stand.direct).toEqual(['/agent-tool', '[::1]/agent-tool']);
+  it('strips proxy preload NODE_OPTIONS and normalizes NO_PROXY for bundled-server', () => {
+    const standUrl = 'http://127.0.0.1:3128';
+    const { env, args, proxy } = managedOpenCodeSpawnEnv(
+      { PATH: process.env.PATH, http_proxy: standUrl, NO_PROXY: 'corp.local,[::1]' },
+      {
+        wrapperType: 'bundled-server',
+        nodeVersion: process.versions.node,
+        env: { ELECTRON_RUN_AS_NODE: '1' },
+      },
+    );
+    expect(proxy).toEqual({ state: 'env' });
+    expect(args).toEqual([]);
+    expect(env.HTTP_PROXY).toBe(standUrl);
+    expect(env.http_proxy).toBe(standUrl);
+    expect(env.NO_PROXY).toBe('corp.local,localhost,127.0.0.1,::1');
   });
 
   it.skipIf(!nodeHonorsProxyEnv(process.versions.node)).each(['node-launcher', 'node-shebang'])('keeps IPv6 loopback direct under %s and the bracketed alias out of what its subprocesses inherit', async (wrapperType) => {

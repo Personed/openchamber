@@ -201,10 +201,7 @@ async function checkOpenCodeCLI(onNotice?: (notice: CliNotice) => void): Promise
     return resolvedFromPath;
   }
 
-  throw new Error(
-    `Unable to locate the opencode CLI on PATH (${process.env.PATH || '<empty>'}). ` +
-    'Ensure the CLI is installed and reachable, or set OPENCODE_BINARY to its full path.'
-  );
+  return undefined;
 }
 
 const serveCommand = createServeCommand({

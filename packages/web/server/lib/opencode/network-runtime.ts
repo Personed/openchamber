@@ -1,4 +1,4 @@
-import { readOpenCodeInfo, isSupportedOpenCodeVersion } from './compatibility.js';
+import { readOpenCodeInfo, isSupportedEngineInfo } from './compatibility.js';
 import net from 'node:net';
 import type { OpenCodeLifecycleState } from './lifecycle.js';
 import { isString } from '../shared/object-guards.js';
@@ -123,7 +123,7 @@ export const createOpenCodeNetworkRuntime = (deps: OpenCodeNetworkDependencies) 
         timeout = null;
 
         const info = await readOpenCodeInfo(response);
-        if (info && isSupportedOpenCodeVersion(info.version)) return true;
+        if (isSupportedEngineInfo(info)) return true;
       } catch (error) {
         void error;
       } finally {

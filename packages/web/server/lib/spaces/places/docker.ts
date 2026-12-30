@@ -413,7 +413,6 @@ export function createDockerPlace({ runCommand, openCommandStream = openCommandS
       }), CHANGE_TIMEOUT_MS);
       await requireVerified(id, await inspectOwnContainer(id, containerName) ?? {});
       await docker(['start', containerName], CHANGE_TIMEOUT_MS);
-      await server.linkPlugin(id);
       await server.writeToken(id, createSpaceToken());
       await server.waitUntilReady(id);
     } catch (error) {

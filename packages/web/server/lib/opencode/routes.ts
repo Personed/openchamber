@@ -1,4 +1,4 @@
-import { readOpenCodeInfo, isSupportedOpenCodeVersion } from './compatibility.js';
+import { readOpenCodeInfo, isSupportedEngineInfo } from './compatibility.js';
 import { createSharedHealthProbe, parseHealthWaitMs, waitForOpenCodeHealth } from './health-wait.js';
 import 'express';
 import { z } from 'zod';
@@ -34,7 +34,7 @@ import { checkProviderRemoval, readDisabledProviders, setProviderDisabled } from
 import { registerSettingsProjections } from './settings-projections.js';
 import { isHubRequest } from '../upstreams/own-origin.js';
 import { vcsInitRefusal, vcsInitRefusalBody } from '../git/repository-root.js';
-import { isString, isBoolean } from '../shared/object-guards.js';
+import { isString, isBoolean, isRecord } from '../shared/object-guards.js';
 import type { Application, RequestHandler } from '../shared/http-contracts.js';
 import type { JsonObject } from '../shared/json-values.js';
 import type { createOpenCodeResolutionRuntime } from './opencode-resolution-runtime.js';
@@ -195,14 +195,11 @@ export const registerOpenCodeRoutes = <Settings extends { opencodeBinary?: unkno
   app.get('/api/opencode/upgrade-status', async (_req, res) => {
     try {
       const capability = getOpenCodeUpgradeCapability();
-      const [healthResponse, latestVersion] = await Promise.all([
-        fetch(buildOpenCodeUrl('/api/info', ''), {
-          method: 'GET',
-          headers: { Accept: 'application/json', ...getOpenCodeAuthHeaders() },
-          signal: AbortSignal.timeout(OPENCODE_INFO_TIMEOUT_MS),
-        }),
-        fetchLatestOpenCodeVersion().catch(() => null),
-      ]);
+      const healthResponse = await fetch(buildOpenCodeUrl('/api/info', ''), {
+        method: 'GET',
+        headers: { Accept: 'application/json', ...getOpenCodeAuthHeaders() },
+        signal: AbortSignal.timeout(OPENCODE_INFO_TIMEOUT_MS),
+      });
       const rawInfo: unknown = await healthResponse.json().catch(() => null);
       const info = routeInputFields(rawInfo);
       if (!healthResponse.ok) {
@@ -212,6 +209,16 @@ export const registerOpenCodeRoutes = <Settings extends { opencodeBinary?: unkno
         });
       }
       const currentVersion = isString(info?.version) ? info.version.replace(/^v/, '') : null;
+      if (isRecord(rawInfo) && rawInfo.engine === 'pi') {
+        return res.json({
+          available: false,
+          currentVersion,
+          latestVersion: currentVersion,
+          engine: 'pi',
+          upgrade: capability,
+        });
+      }
+      const latestVersion = await fetchLatestOpenCodeVersion().catch(() => null);
       if (!currentVersion || !latestVersion) {
         return res.json({ available: null, currentVersion, latestVersion: latestVersion || null, upgrade: capability });
       }
@@ -249,7 +256,7 @@ export const registerOpenCodeRoutes = <Settings extends { opencodeBinary?: unkno
         };
       }
       const parsed = await readOpenCodeInfo(Response.json(rawInfo));
-      const healthy = parsed !== null && isSupportedOpenCodeVersion(parsed.version);
+      const healthy = isSupportedEngineInfo(parsed);
       return { healthy, final: true, status: 200, body: { healthy } };
     } catch (error) {
       return {

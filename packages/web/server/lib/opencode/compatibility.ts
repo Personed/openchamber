@@ -4,7 +4,7 @@ import { z } from 'zod';
 
 const execute = promisify(execFile);
 const versionSchema = z.string().regex(/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/);
-const infoSchema = z.object({ version: versionSchema });
+const infoSchema = z.object({ version: versionSchema, engine: z.string().optional() });
 const legacyHealthSchema = z.object({ version: versionSchema, healthy: z.boolean() });
 
 export interface OpenCodeCompatibility {
@@ -49,6 +49,9 @@ const isOlderThanMinimum = (version: string) => isOpenCodeOlderThan(version, MIN
 export const isSupportedOpenCodeVersion = (version: string) => versionSchema.safeParse(version).success
   && releaseParts(version)[0] === 2
   && !isOlderThanMinimum(version);
+
+export const isSupportedEngineInfo = (info: { version: string; engine?: string | undefined } | null) => info !== null
+  && (info.engine === 'pi' || isSupportedOpenCodeVersion(info.version));
 
 export const readOpenCodeInfo = async (response: Response, { propagateBodyError = false } = {}) => {
   if (!response.ok) return null;

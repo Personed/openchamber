@@ -28,8 +28,7 @@ const partsByCommand = (lines) => {
 const webSuites = () => {
   assert.deepEqual(scriptOf('packages/web/package.json', 'test'), ['node scripts/run-tests.mjs']);
   return testCommands([]).map((args) => `node ${args.join(' ')}`
-    .replace(/^node node_modules\/vitest\/vitest\.mjs /, 'vitest ')
-    .replace(/^node --test(?: opencode-server\/[\w-]+\.test\.mjs)+$/, 'node --test opencode-server/*.test.mjs'));
+    .replace(/^node node_modules\/vitest\/vitest\.mjs /, 'vitest '));
 };
 
 test('a pull request runs every suite of `bun run test`, each split suite in all its parts', () => {

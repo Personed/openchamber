@@ -53,10 +53,8 @@ describe.skipIf(process.platform === 'win32')('FILLER_PROGRAM, run', () => {
 echo "$@" > npm-args.txt
 mkdir -p .npm-cache && echo cached > .npm-cache/entry
 [ -f fail-npm ] && exit 3
-mkdir -p node_modules/.bin node_modules/@opencode/plugin node_modules/@opencode/cli node_modules/bun
-touch node_modules/.bin/openchamber node_modules/.bin/opencode
-[ -f skip-plugin ] || echo '{}' > node_modules/@opencode/plugin/package.json
-echo "import fs from 'node:fs'; fs.writeFileSync('postinstall-ran', 'yes');" > node_modules/@opencode/cli/postinstall.mjs
+mkdir -p node_modules/.bin node_modules/bun
+[ -f skip-openchamber ] || touch node_modules/.bin/openchamber
 echo "require('node:fs').writeFileSync('install-ran', 'yes');" > node_modules/bun/install.js
 printf '#!/bin/sh\necho 1.0.0\n' > node_modules/.bin/bun
 printf '#!/bin/sh\necho 1.0.0\n' > node_modules/.bin/pnpm
@@ -116,9 +114,7 @@ chmod +x node_modules/.bin/bun node_modules/.bin/pnpm
     expect(fs.existsSync(path.join(tools, 'openchamber-web.tgz'))).toBe(false);
     expect(fs.readFileSync(path.join(tools, 'npm-args.txt'), 'utf8').trim()).toBe(`install --ignore-scripts --no-audit --no-fund --cache ${path.join(tools, '.npm-cache')}`);
     expect(fs.existsSync(path.join(tools, '.npm-cache'))).toBe(false);
-    // The one install script that runs: the OpenCode launcher needs its binary linked.
-    expect(fs.readFileSync(path.join(tools, 'node_modules', '@opencode/cli', 'postinstall-ran'), 'utf8')).toBe('yes');
-    // bun's install script runs for the same reason, and uv arrives beside the other programs.
+    // bun's install script runs, and uv arrives beside the other programs.
     expect(fs.readFileSync(path.join(tools, 'node_modules', 'bun', 'install-ran'), 'utf8')).toBe('yes');
     expect(fs.readFileSync(path.join(root, 'fetched-url'), 'utf8')).toBe(`https://github.com/astral-sh/uv/releases/download/0.13.1/${UV_NAME}.tar.gz`);
     for (const name of ['uv', 'uvx']) expect(fs.statSync(path.join(tools, 'node_modules', '.bin', name)).mode & 0o111).not.toBe(0);
@@ -147,11 +143,11 @@ chmod +x node_modules/.bin/bun node_modules/.bin/pnpm
   });
 
   it('writes no marker when a needed package is missing after the install', async () => {
-    fs.writeFileSync(path.join(tools, 'skip-plugin'), '');
+    fs.writeFileSync(path.join(tools, 'skip-openchamber'), '');
     const result = await fill(buildFillInput({ key: KEY, packageJson: '{}' }));
 
     expect(result.code).toBe(1);
-    expect(result.stderr).toContain('node_modules/@opencode/plugin/package.json is missing');
+    expect(result.stderr).toContain('node_modules/.bin/openchamber is missing');
     expect(fs.existsSync(path.join(tools, '.filled'))).toBe(false);
   });
 

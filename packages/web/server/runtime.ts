@@ -1,3 +1,4 @@
+import { PI_CODING_AGENT_VERSION, createPiWebBridge } from './lib/pi-engine/index.js';
 import { installOpenCodeV2, supportsOpenCodeV2Install } from './lib/opencode/v2-install.js';
 import { describeOpenCodeCompatibility, readOpenCodeCliVersion, readExternalOpenCodeVersion } from './lib/opencode/compatibility.js';
 import 'reflect-metadata';
@@ -970,7 +971,7 @@ const openCodeResolutionRuntime = createOpenCodeResolutionRuntime({
   },
 });
 const getOpenCodeResolutionSnapshot: typeof openCodeResolutionRuntime.getOpenCodeResolutionSnapshot = (...args) =>
-  openCodeResolutionRuntime.getOpenCodeResolutionSnapshot(...args);
+  piEngineBridge.getResolutionSnapshot(...args);
 
 applyLoginShellEnvSnapshot();
 
@@ -1709,67 +1710,74 @@ const openCodeLifecycleRuntime = createOpenCodeLifecycleRuntime({
   getActiveSessionCount,
   getWarmupDirectories: () => readWarmupDirectories({ readSettings: readSettingsFromDiskMigrated, isTrusted: openCodeTrust.isTrusted, updateSettings: (resolve) => settingsRuntime.persistResolvedSettings(resolve), resolveDirectory: resolveDirectoryCandidate, refuseDirectory: (candidate) => refuseNodeDirectory(candidate) ?? spacesHost?.refuseDirectory(candidate) ?? null, chatRoots: [path.join(OPENCHAMBER_USER_CONFIG_ROOT, 'chats'), OPENCHAMBER_CHATS_DIR] }),
   noProjectDirectory: OPENCHAMBER_CHATS_DIR,
-  onOpenCodeRestarted: () => {
-    resetOpenCodeRuntimeProviders(); if (!isExternalOpenCode && !healthCheckInterval) startHealthMonitoring();
-    sessionLead.pauseResume();
-    sessionIndexRuntime.markStale();
-    try {
-      messageStreamRuntime?.rebindUpstream();
-    } catch (error) {
-      console.warn('Failed to rebind message stream after OpenCode restart:', isRecord(error) ? error.message ?? error : error);
-    }
-    try {
-      const recovery = sessionRuntime.interruptBusySessionsAfterRestart();
-      const notification = buildRestartNotification(recovery);
-      if (notification) broadcastUiNotification(notification);
-    } catch (error) {
-      console.warn('Failed to reconcile sessions after OpenCode restart:', isRecord(error) ? error.message ?? error : error);
-    }
-  },
+  onOpenCodeRestarted: () => handleEngineRestarted(),
   getManagedOpenCodeEnv: async () => (retireClaudePlugin({ buildOpenCodeUrl, getOpenCodeAuthHeaders, directory: await openCodeLifecycleRuntime.getDefaultOpenCodeDirectory(), notify: (payload) => broadcastUiNotification(payload) }), Object.assign({ OPENCHAMBER_CHATS_DIR }, managedConfigRuntime ? await managedConfigRuntime.buildManagedChildEnv() : undefined)),
   getUserEnvironment: () => environmentRuntime.forOpenCode(),
   sharedService: createSharedOpenCodeServiceConnector({ readSettings: () => readSettingsFromDiskMigrated(), resolveBinary: () => ensureOpencodeCliEnv(), buildEnv: () => ({ ...getLoginShellEnvSnapshot(), ...process.env, PATH: buildManagedOpenCodePath() }), setAuthPassword: (password, source) => openCodeAuthStateRuntime.setOpenCodeAuthState(password, source), resolveLaunch: (binary) => resolveManagedOpenCodeLaunchSpec(binary) }),
 });
 
+const handleEngineRestarted = () => {
+  resetOpenCodeRuntimeProviders(); if (!isExternalOpenCode && !healthCheckInterval && !piEngineBridge.isUsingInProcessEngine()) startHealthMonitoring();
+  sessionLead.pauseResume(); sessionIndexRuntime.markStale();
+  try { messageStreamRuntime?.rebindUpstream(); } catch (error) { console.warn('Failed to rebind message stream after engine restart:', isRecord(error) ? error.message ?? error : error); }
+  try { const notification = buildRestartNotification(sessionRuntime.interruptBusySessionsAfterRestart()); if (notification) broadcastUiNotification(notification); } catch (error) { console.warn('Failed to reconcile sessions after engine restart:', isRecord(error) ? error.message ?? error : error); }
+};
+
 configureOpenCodeCredentials(openCodeCredentialSource({
-  buildOpenCodeUrl,
-  getOpenCodeAuthHeaders,
+  buildOpenCodeUrl, getOpenCodeAuthHeaders,
   getLaunchEnvironment: () => openCodeLifecycleRuntime.getManagedOpenCodeProcessEnv(),
   getDefaultDirectory: () => openCodeLifecycleRuntime.getDefaultOpenCodeDirectory(),
 }));
 configureProjectStartCommandSource(openCodeProjectStartCommandSource({ buildOpenCodeUrl, getOpenCodeAuthHeaders })); configureProjectWorktreeSetupCheck(createProjectWorktreeSetupCheck({ listProjects: async () => sanitizeProjectList((await readSettingsFromDiskMigrated())?.projects || []), readProjectSetup: (id) => projectConfigRuntime.readProjectSetup(id) }));
 
-const getOpenCodeCompatibility = async () => {
-  if (isExternalOpenCode || ENV_SKIP_OPENCODE_START) {
-    const base = ENV_CONFIGURED_OPENCODE_HOST?.origin || openCodeBaseUrl || `http://127.0.0.1:${openCodePort || ENV_EFFECTIVE_PORT}`;
-    const version = await readExternalOpenCodeVersion(base, getOpenCodeAuthHeaders()).catch(() => null);
-    return describeOpenCodeCompatibility(version, 'external', false);
-  }
-  const binary = ensureOpencodeCliEnv();
-  const installation = isBundledOpenCodePath(binary) ? 'bundled' : 'managed';
-  const version = await readOpenCodeCliVersion(resolveManagedOpenCodeLaunchSpec(binary)).catch(() => null);
-  const pinnedByPolicy = Boolean(readEnterprisePolicy().opencodeBinary);
-  return describeOpenCodeCompatibility(version, installation, supportsOpenCodeV2Install() && !pinnedByPolicy, binary || null);
-};
-
 const getSharedServiceCliBinary = () => (openCodeLifecycleRuntime.isConnectedViaSharedService() && !isEnterpriseMode() ? resolveServiceCliBinary(ensureOpencodeCliEnv(), { ...getLoginShellEnvSnapshot(), ...process.env, PATH: buildManagedOpenCodePath() }) : null);
-const getOpenCodeUpgradeCapability = () => {
-  const activeBinary = lastOpenCodeLaunchDiagnostics?.sourceBinary
-    || lastOpenCodeLaunchDiagnostics?.binary
-    || resolvedOpencodeBinary;
-  return resolveOpenCodeUpgradeCapability({
-    isExternal: isExternalOpenCode,
-    isSharedService: getSharedServiceCliBinary() !== null,
-    hasManagedProcess: Boolean(openCodeProcess),
-    activeBinary,
-    isBundledBinary: isBundledOpenCodePath,
-    pinnedByPolicy: Boolean(readEnterprisePolicy().opencodeBinary),
-  });
-};
+const piEngineBridge = createPiWebBridge({
+  dataDir: OPENCHAMBER_DATA_DIR,
+  ensurePassword: () => ensureLocalOpenCodeServerPassword(),
+  getDefaultDirectory: () => openCodeLifecycleRuntime.getDefaultOpenCodeDirectory(),
+  readSettings: () => readSettingsFromDiskMigrated(),
+  setOpenCodePort, getExpressApp: () => expressApp, setupProxy: (app) => setupProxy(app),
+  markReady: (ready) => { isOpenCodeReady = ready; }, clearError: () => { lastOpenCodeError = null; },
+  setLastError: (error) => { lastOpenCodeError = error; }, setRestarting: (value) => { isRestartingOpenCode = value; },
+  isShuttingDown: () => isShuttingDown,
+  useExternalServer: () => ENV_SKIP_OPENCODE_START || Boolean(ENV_CONFIGURED_OPENCODE_PORT) || Boolean(ENV_CONFIGURED_OPENCODE_HOST),
+  onStarted: () => { resetOpenCodeRuntimeProviders(); sessionLead.pauseResume(); sessionIndexRuntime.markStale(); messageStreamRuntime?.rebindUpstream(); finishOpenCodeBootstrap(); },
+  onRestarted: handleEngineRestarted,
+  executeAgentTool: (payload) => {
+    if (!agentToolRuntime) return Promise.reject(new Error('Agent tool runtime is not initialized'));
+    return agentToolRuntime.execute(payload);
+  },
+  decideLimitFailover: (report) => {
+    if (!limitFailoverRuntime) return Promise.resolve({ action: 'none' });
+    return limitFailoverRuntime.decide(report);
+  },
+  settleLimitFailover: (ticket, applied) => { limitFailoverRuntime?.settle(ticket, applied); },
+  fallbackStart: (...args) => openCodeLifecycleRuntime.bootstrapOpenCodeAtStartup(...args),
+  fallbackWaitForReady: (...args) => openCodeLifecycleRuntime.waitForOpenCodeReady(...args),
+  fallbackRestart: (reason, options) => openCodeLifecycleRuntime.restartOpenCode(reason, options?.whileStopped ? { whileStopped: options.whileStopped } : undefined),
+  fallbackRefresh: (reason) => openCodeLifecycleRuntime.refreshOpenCodeAfterConfigChange(reason ?? 'config-change'),
+  fallbackCompatibility: async () => {
+    if (isExternalOpenCode || ENV_SKIP_OPENCODE_START) {
+      const base = ENV_CONFIGURED_OPENCODE_HOST?.origin || openCodeBaseUrl || `http://127.0.0.1:${openCodePort || ENV_EFFECTIVE_PORT}`;
+      return describeOpenCodeCompatibility(await readExternalOpenCodeVersion(base, getOpenCodeAuthHeaders()).catch(() => null), 'external', false);
+    }
+    const binary = ensureOpencodeCliEnv();
+    return describeOpenCodeCompatibility(await readOpenCodeCliVersion(resolveManagedOpenCodeLaunchSpec(binary)).catch(() => null), isBundledOpenCodePath(binary) ? 'bundled' : 'managed', supportsOpenCodeV2Install() && !readEnterprisePolicy().opencodeBinary, binary || null);
+  },
+  fallbackResolutionSnapshot: (settings) => openCodeResolutionRuntime.getOpenCodeResolutionSnapshot(settings),
+  fallbackUpgradeCapability: () => resolveOpenCodeUpgradeCapability({
+    isExternal: isExternalOpenCode, isSharedService: getSharedServiceCliBinary() !== null, hasManagedProcess: Boolean(openCodeProcess),
+    activeBinary: lastOpenCodeLaunchDiagnostics?.sourceBinary || lastOpenCodeLaunchDiagnostics?.binary || resolvedOpencodeBinary,
+    isBundledBinary: isBundledOpenCodePath, pinnedByPolicy: Boolean(readEnterprisePolicy().opencodeBinary),
+  }),
+  fallbackTriggerHealthCheck: () => openCodeLifecycleRuntime.triggerHealthCheck(),
+});
 
-const restartOpenCode = async (...args: Parameters<typeof openCodeLifecycleRuntime.restartOpenCode>): Promise<void> => { await openCodeLifecycleRuntime.restartOpenCode(...args); };
-const waitForOpenCodeReady: typeof openCodeLifecycleRuntime.waitForOpenCodeReady = (...args) => openCodeLifecycleRuntime.waitForOpenCodeReady(...args);
-const refreshOpenCodeAfterConfigChange: typeof openCodeLifecycleRuntime.refreshOpenCodeAfterConfigChange = (...args) => openCodeLifecycleRuntime.refreshOpenCodeAfterConfigChange(...args);
+const getOpenCodeCompatibility = () => piEngineBridge.getCompatibility();
+const getOpenCodeUpgradeCapability = () => piEngineBridge.getUpgradeCapability();
+const restartOpenCode = async (...args: Parameters<typeof openCodeLifecycleRuntime.restartOpenCode>): Promise<void> => { await piEngineBridge.restart(...args); };
+const waitForOpenCodeReady: typeof openCodeLifecycleRuntime.waitForOpenCodeReady = (...args) => piEngineBridge.waitForReady(...args);
+const refreshOpenCodeAfterConfigChange: typeof openCodeLifecycleRuntime.refreshOpenCodeAfterConfigChange = (reason) => piEngineBridge.refreshAfterConfigChange(reason);
 const startHealthMonitoring = () => openCodeLifecycleRuntime.startHealthMonitoring(HEALTH_CHECK_INTERVAL);
 const scheduledChatsScope = createChatsScope(OPENCHAMBER_CHATS_DIR);
 const scheduledWorktreeBridge = createUnregisteredScheduledWorktreeBridge();
@@ -1960,7 +1968,7 @@ onGuestServiceEnded((guestId) => {
 });
 
 const getOpenCodePluginDelivery = () => openCodePluginDelivery({ external: isExternalOpenCode || ENV_SKIP_OPENCODE_START, origin: ENV_CONFIGURED_OPENCODE_HOST?.origin || openCodeBaseUrl || null, ownsConfigFile: managedConfigRuntime?.ownsConfigFile() ?? true });
-const getOpenCodePluginSecretSupport = () => !isExternalOpenCode && !ENV_SKIP_OPENCODE_START && resolvedOpencodeBinarySource === 'bundled';
+const getOpenCodePluginSecretSupport = () => piEngineBridge.isUsingInProcessEngine() || (!isExternalOpenCode && !ENV_SKIP_OPENCODE_START && resolvedOpencodeBinarySource === 'bundled');
 const refreshManagedPluginConfig = async (): Promise<{ updated: boolean }> => (managedConfigRuntime && getOpenCodePluginDelivery() === 'file' ? managedConfigRuntime.refreshManagedConfigFile({ pluginOptions: true }) : { updated: false });
 const providerAccounts = createProviderAccounts({
   buildOpenCodeUrl, getOpenCodeAuthHeaders, getDefaultDirectory: () => openCodeLifecycleRuntime.getDefaultOpenCodeDirectory(),
@@ -2066,11 +2074,7 @@ const openChamberControlService = createOpenChamberControlService({
 const ensureGlobalWatcherStarted = async () => {
   if (!isShuttingDown) await openCodeWatcherRuntime.start();
 };
-const bootstrapOpenCodeAtStartup = async (...args: Parameters<typeof openCodeLifecycleRuntime.bootstrapOpenCodeAtStartup>) => {
-  await openCodeLifecycleRuntime.bootstrapOpenCodeAtStartup(...args);
-  if (openCodeLifecycleRuntime.scheduleBootstrapRetry(bootstrapOpenCodeAtStartup, finishOpenCodeBootstrap)) return;
-  finishOpenCodeBootstrap();
-};
+const bootstrapOpenCodeAtStartup = (beginOrphanSweeps: () => AbortSignal) => piEngineBridge.startAtStartup(beginOrphanSweeps);
 const finishOpenCodeBootstrap = () => {
   broadcastOpenChamberUiEvent({ type: 'openchamber:guests-changed' });
   void watchRuntime.reconcile();
@@ -2124,8 +2128,9 @@ const { gracefulShutdown, trackServerConnections } = createGracefulShutdownRunti
   },
   shouldSkipOpenCodeStop: () => ENV_SKIP_OPENCODE_START || isExternalOpenCode,
   getOpenCodePort: () => openCodePort,
-  getOpenCodeProcess: () => openCodeProcess,
+  getOpenCodeProcess: () => piEngineBridge.asCloseHandle() ?? openCodeProcess,
   setOpenCodeProcess: (value) => {
+    if (value === null) piEngineBridge.clearHandle();
     openCodeProcess = value;
   },
   waitForPortRelease: openCodeLifecycleRuntime.waitForPortRelease,
@@ -2393,34 +2398,22 @@ async function main(options: WebUiServerOptions = {}) {
     readOpenCodeLoad: () => readOpenCodeLoad({ buildOpenCodeUrl, getOpenCodeAuthHeaders }),
     readConversationRewindSupport: createConversationRewindProbe(() => ({ baseUrl: buildOpenCodeUrl('/', ''), headers: getOpenCodeAuthHeaders() })),
     getHealthSnapshot: () => {
-      const activeLaunch = openCodeLifecycleRuntime.getManagedOpenCodeLaunch();
+      const piMode = piEngineBridge.isUsingInProcessEngine();
+      const activeLaunch = piMode ? null : openCodeLifecycleRuntime.getManagedOpenCodeLaunch();
       return {
-        openCodePort,
-        openCodeRunning: Boolean(openCodePort && isOpenCodeReady && !isRestartingOpenCode),
-        openCodeSecureConnection: isOpenCodeConnectionSecure(),
-        openCodeAuthSource: openCodeAuthSource || null,
-        openCodeApiPrefix: '',
-        openCodeApiPrefixDetected: true,
-        isOpenCodeReady,
-        lastOpenCodeError,
-        lastOpenCodeLaunchDiagnostics,
-        openCodeProxy: isExternalOpenCode ? null : activeOpenCodeProxy(),
-        lastOpenCodeHealthFailure,
-        lastManagedOpenCodeProcess,
-        lastOpenCodeRestartDiagnostics,
-        opencodeBinaryResolved: resolvedOpencodeBinary || null,
-        opencodeBinarySource: isExternalOpenCode ? (openCodeLifecycleRuntime.isConnectedViaSharedService() ? 'shared-service' : 'external') : resolvedOpencodeBinarySource || null,
-        opencodeLaunchBinary: activeLaunch?.binary || null,
-        opencodeLaunchArgs: activeLaunch?.args || [],
-        opencodeLaunchWrapperType: activeLaunch?.wrapperType || null,
-        opencodeViaWsl: false,
-        opencodeWslBinary: null,
-        opencodeWslPath: null,
-        opencodeWslDistro: null,
-        nodeBinaryResolved: resolvedNodeBinary || null,
-        bunBinaryResolved: resolvedBunBinary || null,
-        desktopNotifyEnabled: ENV_DESKTOP_NOTIFY,
-        apiOnly,
+        openCodePort, openCodeRunning: Boolean(openCodePort && isOpenCodeReady && !isRestartingOpenCode),
+        openCodeSecureConnection: isOpenCodeConnectionSecure(), openCodeAuthSource: openCodeAuthSource || null,
+        openCodeApiPrefix: '', openCodeApiPrefixDetected: true, isOpenCodeReady, lastOpenCodeError,
+        engine: piMode ? 'pi' : 'opencode', engineVersion: piMode ? PI_CODING_AGENT_VERSION : null,
+        lastOpenCodeLaunchDiagnostics, openCodeProxy: (piMode || isExternalOpenCode) ? null : activeOpenCodeProxy(),
+        lastOpenCodeHealthFailure, lastManagedOpenCodeProcess, lastOpenCodeRestartDiagnostics,
+        opencodeBinaryResolved: piMode ? null : (resolvedOpencodeBinary || null),
+        opencodeBinarySource: piMode ? 'bundled' : isExternalOpenCode ? (openCodeLifecycleRuntime.isConnectedViaSharedService() ? 'shared-service' : 'external') : resolvedOpencodeBinarySource || null,
+        opencodeLaunchBinary: activeLaunch?.binary || null, opencodeLaunchArgs: activeLaunch?.args || [],
+        opencodeLaunchWrapperType: piMode ? 'builtin-pi' : (activeLaunch?.wrapperType || null),
+        opencodeViaWsl: false, opencodeWslBinary: null, opencodeWslPath: null, opencodeWslDistro: null,
+        nodeBinaryResolved: resolvedNodeBinary || null, bunBinaryResolved: resolvedBunBinary || null,
+        desktopNotifyEnabled: ENV_DESKTOP_NOTIFY, apiOnly,
       };
     },
     getServerPort: () => {
@@ -2757,12 +2750,12 @@ async function main(options: WebUiServerOptions = {}) {
     broadcastUiEvent: broadcastOpenChamberUiEvent,
     setupProxy,
     bootstrapOpenCodeAtStartup,
-    startGuestOrphanSweep, syncExternalBridge: managedConfigRuntime.syncExternalBridge,
+    startGuestOrphanSweep, syncExternalBridge: () => (piEngineBridge.isUsingInProcessEngine() ? Promise.resolve({ active: false }) : (managedConfigRuntime?.syncExternalBridge() ?? Promise.resolve({ active: false }))),
     onListenerReady: async () => {
       try { await featureRoutesRuntime.publishRepositoryCredentialEndpoint(); }
       catch (error) { console.warn('Git credential helper endpoint was not published:', error instanceof Error ? error.message : String(error)); }
     },
-    triggerHealthCheck: openCodeLifecycleRuntime.triggerHealthCheck,
+    triggerHealthCheck: piEngineBridge.triggerHealthCheck,
     staticRoutesRuntime,
     process,
     crypto,
@@ -2792,7 +2785,9 @@ async function main(options: WebUiServerOptions = {}) {
   terminalRuntime = startupPipelineResult.terminalRuntime;
   dictationRuntime = startupPipelineResult.dictationRuntime;
   messageStreamRuntime = startupPipelineResult.messageStreamRuntime;
-  await managedConfigRuntime.syncExternalBridge().catch((error) => console.warn('[ExternalOpenCodePlugin] Failed to sync runtime bridge:', (isRecord(error) && error.message) || error));
+  if (!piEngineBridge.isUsingInProcessEngine()) {
+    await managedConfigRuntime.syncExternalBridge().catch((error) => console.warn('[ExternalOpenCodePlugin] Failed to sync runtime bridge:', (isRecord(error) && error.message) || error));
+  }
 
   try {
     await scheduledTasksRuntime.start();
@@ -2832,14 +2827,14 @@ async function main(options: WebUiServerOptions = {}) {
       ...createDesktopWorkReaders({ canReadSessions: () => isOpenCodeReady && !isRestartingOpenCode && globalMessageStreamHub.isConnected() ? desktopWork.ensureReady() : false, sessionRuntime, readBackgroundJobs: desktopWork.readJobs, terminalRuntime, messageQueueRuntime, scheduledTasksRuntime, workflowRuntime, sessionGoalRuntime, sessionAssistRuntime, autoReviewRuntime }),
     }),
     isReady: () => isOpenCodeReady,
-    getManagedOpenCodePreflight: () => openCodeLifecycleRuntime.getManagedOpenCodePreflight(),
+    getManagedOpenCodePreflight: () => (piEngineBridge.isUsingInProcessEngine() ? { state: 'ready' as const, pending: false, ok: true, error: null } : openCodeLifecycleRuntime.getManagedOpenCodePreflight()),
     restartOpenCode: () => restartOpenCode(),
     getOpenCodeProcessInfo: () => {
+      if (piEngineBridge.isUsingInProcessEngine()) {
+        return { managed: Boolean(piEngineBridge.getInstance()), pid: piEngineBridge.getInstance() ? process.pid : null };
+      }
       const managed = !managedProcessRegistry.supportsRecovery && Boolean(openCodeProcess && !ENV_SKIP_OPENCODE_START && !isExternalOpenCode);
-      return {
-        managed,
-        pid: managed && isNumber(openCodeProcess?.pid) ? openCodeProcess.pid : null,
-      };
+      return { managed, pid: managed && isNumber(openCodeProcess?.pid) ? openCodeProcess.pid : null };
     },
     stop: (shutdownOptions: { exitProcess?: boolean } = {}) => gracefulShutdown({ exitProcess: shutdownOptions.exitProcess ?? false }),
   };

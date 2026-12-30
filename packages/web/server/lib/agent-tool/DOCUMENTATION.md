@@ -296,8 +296,7 @@ both settings are `false`.
   never calls the OpenChamber server: it marks the session in a registry that the bundled OpenCode
   publishes as `globalThis[Symbol.for("openchamber.subagent.interim")]`, and
   the bundle then leaves that report unread in the parent's inbox
-  (`packages/web/opencode-server/DOCUMENTATION.md`, *Why a declared interim note
-  waits in an agent-run parent's inbox*). An OpenCode without the registry gets
+  (`packages/web/server/lib/pi-engine/DOCUMENTATION.md`). An OpenCode without the registry gets
   no such tool. Only a subagent whose parent is a top-level `ownWork` session
   is offered it; a subagent copies its parent's metadata, so the check reads
   the parent. Any other tool call or a new message clears the mark, so a
@@ -636,8 +635,8 @@ early with `x-openchamber-render-accepted: 1`, and the plugin puts
 it. The last progress repeats it, so the page does not turn back into a row
 just before the result. An event on the control stream was rejected: it needs
 its own store and its own path to paired machines, and can arrive before the
-call it names. Code Mode drops nested progress, so the bundled OpenCode passes
-a card's progress to its row (`packages/web/opencode-server/DOCUMENTATION.md`).
+call it names. Code Mode drops nested progress, so the built-in Pi engine passes
+a card's progress to its row (`packages/web/server/lib/pi-engine/DOCUMENTATION.md`).
 
 ## Security invariants
 
