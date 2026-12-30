@@ -22,20 +22,20 @@
       "muted": "#da7c4780"
     },
     "surface": {
-      "background": "#120f0e",
-      "foreground": "#ebe7dc",
-      "muted": "#0e0c0b",
-      "mutedForeground": "#9a978d",
-      "elevated": "#1b1918",
-      "subtle": "#171616"
+      "background": "#0d0c0b",
+      "foreground": "#edeae1",
+      "muted": "#080807",
+      "mutedForeground": "#a09d93",
+      "elevated": "#191817",
+      "subtle": "#121110"
     },
     "interactive": {
-      "border": "#242323bf",
+      "border": "#2b2927bf",
       "selection": "#c8c6c52b",
-      "borderHover": "#504e4c",
+      "borderHover": "#4a4743",
       "focusRing": "#da7c4755",
-      "hover": "#ffffff0f",
-      "active": "#ffffff1a"
+      "hover": "#ffffff0c",
+      "active": "#ffffff16"
     },
     "status": {
       "error": "#da5b4a",
@@ -45,7 +45,7 @@
     },
     "syntax": {
       "base": {
-        "background": "#100e0d",
+        "background": "#0f0e0d",
         "comment": "#7d917d",
         "keyword": "#34983a",
         "string": "#d58373",
@@ -75,28 +75,28 @@
     },
     "chat": {
       "userMessageBackground": "#2d1c12",
-      "divider": "#302e2b",
-      "background": "#120f0e"
+      "divider": "#2a2826",
+      "background": "#0d0c0b"
     },
     "markdown": {
       "link": "#5d99a9",
       "linkHover": "#6ba7b8",
       "inlineCode": "#99b985",
-      "inlineCodeBackground": "#171616",
-      "blockquote": "#949187",
-      "blockquoteBorder": "#302e2b",
+      "inlineCodeBackground": "#161514",
+      "blockquote": "#939086",
+      "blockquoteBorder": "#2a2826",
       "listMarker": "#4d934e99",
-      "italic": "#ebe7dc"
+      "italic": "#edeae1"
     },
     "tools": {
-      "border": "#302e2b73",
-      "icon": "#949187",
-      "title": "#ebe7dc",
-      "description": "#949187",
+      "border": "#2a282666",
+      "icon": "#939086",
+      "title": "#edeae1",
+      "description": "#939086",
       "edit": {
         "addedBackground": "#4d934e25",
         "removedBackground": "#e0605c25",
-        "lineNumber": "#949187"
+        "lineNumber": "#939086"
       }
     }
   },

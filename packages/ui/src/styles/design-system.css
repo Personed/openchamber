@@ -33,9 +33,9 @@
        dark themes and the canvas itself in light ones. */
     --oc-chrome-fill: var(--surface-background);
     /* Fixed silhouettes, scaled by the theme's corners. */
-    --oc-radius-tile: calc(0.5625rem * var(--oc-corners, 1)); /* 9px */
-    --oc-radius-panel: calc(0.75rem * var(--oc-corners, 1)); /* 12px */
-    --oc-radius-window: calc(0.875rem * var(--oc-corners, 1)); /* 14px */
+    --oc-radius-tile: calc(0.625rem * var(--oc-corners, 1)); /* 10px */
+    --oc-radius-panel: calc(0.8125rem * var(--oc-corners, 1)); /* 13px */
+    --oc-radius-window: calc(0.9375rem * var(--oc-corners, 1)); /* 15px */
     /* Tone steps of flat tiles (.oc-tile and its inset and hover). Dark themes
        take smaller steps: the same mix of text colour reads about 1.6 times
        stronger near black (ΔL* 4 against 2.5 in light), so cards stood out
@@ -89,16 +89,16 @@
     /* The raised level's cast shadow alone, for a surface that draws its own
        edge (oc-panel-edge's inset ring). */
     --oc-elevation-raised-shadow:
-      0 1px 2px -1px rgb(0 0 0 / 0.05),
-      0 6px 18px -6px rgb(0 0 0 / 0.08);
+      0 1px 2px -1px rgb(0 0 0 / 0.04),
+      0 8px 24px -8px rgb(0 0 0 / 0.08);
     --oc-elevation-raised:
       0 0 0 0.5px var(--oc-elevation-ring),
       var(--oc-elevation-raised-shadow);
     --oc-elevation-floating:
-      inset 0 0.5px 0 0 rgb(255 255 255 / 0.7),
+      inset 0 0.5px 0 0 rgb(255 255 255 / 0.72),
       0 0 0 0.5px var(--oc-elevation-ring),
-      0 2px 6px -2px rgb(0 0 0 / 0.07),
-      0 16px 36px -10px rgb(0 0 0 / 0.16);
+      0 2px 8px -2px rgb(0 0 0 / 0.06),
+      0 20px 44px -12px rgb(0 0 0 / 0.16);
     --oc-elevation-tooltip:
       0 0 0 0.5px var(--oc-elevation-ring),
       0 1px 2px 0 rgb(0 0 0 / 0.04),
@@ -134,7 +134,7 @@
     --border: oklch(0.85 0.02 70); /* Warm border */
     --input: oklch(0.88 0.02 75); /* Input background */
     --ring: oklch(0.65 0.2 55); /* Focus ring color */
-    --radius: calc(0.5625rem * var(--oc-corners, 1));
+    --radius: calc(0.625rem * var(--oc-corners, 1));
     --chart-1: oklch(0.58 0.15 230); /* Blue */
     --chart-2: oklch(0.58 0.15 145); /* Oasis green */
     --chart-3: oklch(0.65 0.2 55); /* Orange */
@@ -165,16 +165,16 @@
       inset 0 0 0 0.5px var(--oc-elevation-ring),
       0 1px 2px 0 rgb(0 0 0 / 0.16);
     --oc-elevation-raised-shadow:
-      0 1px 2px 0 rgb(0 0 0 / 0.14),
-      0 8px 24px -8px rgb(0 0 0 / 0.32);
+      0 1px 2px 0 rgb(0 0 0 / 0.16),
+      0 12px 32px -12px rgb(0 0 0 / 0.38);
     --oc-elevation-raised:
       inset 0 0 0 0.5px var(--oc-elevation-ring),
       var(--oc-elevation-raised-shadow);
     --oc-elevation-floating:
-      inset 0 0.5px 0 0 rgb(255 255 255 / 0.05),
+      inset 0 0.5px 0 0 rgb(255 255 255 / 0.06),
       inset 0 0 0 0.5px var(--oc-elevation-ring),
-      0 2px 6px 0 rgb(0 0 0 / 0.18),
-      0 18px 44px -10px rgb(0 0 0 / 0.5);
+      0 2px 8px 0 rgb(0 0 0 / 0.18),
+      0 22px 52px -12px rgb(0 0 0 / 0.52);
     --oc-elevation-tooltip:
       inset 0 0 0 0.5px var(--oc-elevation-ring),
       0 1px 2px 0 rgb(0 0 0 / 0.16),
@@ -560,7 +560,9 @@ button:enabled:hover > .oc-action-disc:not([data-idle]) {
    level lower than the menus that open over it. Its edge is the same with and
    without focus: the caret marks where typing goes. */
 .oc-glass-floating.oc-composer-sheen {
-  box-shadow: var(--oc-elevation-raised);
+  box-shadow:
+    var(--oc-elevation-raised),
+    inset 0 1px 0 0 color-mix(in srgb, var(--foreground) 4%, transparent);
 }
 
 .oc-glass-floating {
@@ -663,7 +665,7 @@ button:enabled:hover > .oc-action-disc:not([data-idle]) {
 }
 
 .oc-chat-gap {
-  --oc-chat-gap: 0.5rem;
+  --oc-chat-gap: 0.625rem;
   width: var(--oc-chat-gap);
 }
 
@@ -738,7 +740,7 @@ button:enabled:hover > .oc-action-disc:not([data-idle]) {
    components, so a call site's hover, selected or status colour wins. */
 @layer components {
 .oc-quiet-icon {
-  color: color-mix(in oklab, var(--muted-foreground) 60%, var(--background));
+  color: var(--muted-foreground);
 }
 }
 
@@ -828,10 +830,28 @@ button:enabled:hover > .oc-action-disc:not([data-idle]) {
   background-color: color-mix(in srgb, var(--foreground) var(--oc-tile-tone), transparent);
 }
 
-/* A card-sized tile takes the inner-tile radius, one step inside the 12px
+/* A card-sized tile takes the inner-tile radius, one step inside the 13px
    panel it sits in. Tiles with any other radius chose it on purpose. */
 .oc-tile.rounded-xl {
   --radius-xl: var(--oc-radius-tile);
+}
+
+/* A quiet caption for grouping labels (sidebar sections, settings groups,
+   status cards): small caps-like tracking at micro scale, one step back from
+   the rows and headings it introduces. Keep the full muted tone so it stays
+   above the theme's 4.5:1 contrast floor, and drop the tracking where
+   letter-spacing would break cursive scripts. */
+.oc-section-caption {
+  font-size: var(--text-micro);
+  font-weight: 500;
+  line-height: 1.35;
+  letter-spacing: 0.075em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+
+.oc-section-caption:dir(rtl) {
+  letter-spacing: 0;
 }
 
 /* A row in the composer's top slot (goal, background commands, queue, hints).
@@ -858,6 +878,16 @@ button:enabled:hover > .oc-action-disc:not([data-idle]) {
     transparent 0
   );
   background-size: var(--oc-checker-size, 16px) var(--oc-checker-size, 16px);
+}
+
+.oc-tile-hover {
+  transition: background-color 150ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .oc-tile-hover {
+    transition: none;
+  }
 }
 
 .oc-tile-hover:hover {
@@ -976,7 +1006,7 @@ button:enabled:hover > .oc-action-disc:not([data-idle]) {
 @supports (corner-shape: squircle) {
   .oc-window-corners {
     corner-shape: squircle;
-    border-radius: calc(1.4375rem * var(--oc-corners, 1));
+    border-radius: calc(1.5rem * var(--oc-corners, 1));
   }
 }
 

@@ -123,4 +123,9 @@ describe('theme look', () => {
     expect(css).toContain(':root[dir="rtl"] [data-theme-part="session-row"][aria-current="page"] {\n  background-image: linear-gradient(to left, #fcee0a 2px, transparent 2px) !important;\n}');
     expect(css).toContain(':root [data-theme-part="session-row"][data-session-activity="busy"] {\n  background-color: #fcee0a14 !important;\n}');
   });
+
+  test('round user message corners follow the shared panel radius', () => {
+    const css = look({ parts: { userMessage: { background: '#0b0b0b', foreground: '#f5e60a', corners: 'round' } } });
+    expect(css).toContain('border-radius: var(--oc-radius-panel) var(--oc-radius-panel) var(--radius-sm) var(--oc-radius-panel) !important;');
+  });
 });

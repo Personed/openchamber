@@ -18,17 +18,17 @@ Tile classes mix the text colour into whatever is underneath. This keeps the sam
 
 | Element | Treatment |
 |---|---|
-| Existing card, tile, group | Flat `oc-tile`, 9px corners, tone alone. A clickable tile can use `oc-tile-hover`. Work status headings brighten text and chevron only, at weight 500; expansion rotates the chevron. Align numeric summaries at the end with tabular figures. |
+| Existing card, tile, group | Flat `oc-tile`, 10px corners, tone alone. A clickable tile can use `oc-tile-hover`. Work status headings brighten text and chevron only, at weight 500; expansion rotates the chevron. Align numeric summaries at the end with tabular figures. |
 | Button or trigger | Default 7px corners. Use `dropdownTriggerVariants()` for a value with a soft fill and nearby muted chevron. Inline model, agent and branch triggers stay bare. |
 | Field or textarea wrapper | Matte `oc-raised oc-field` with an inset hairline. Focus changes the edge to 1px neutral and shows the accent caret. `aria-invalid="true"` or `data-invalid` turns the edge red. |
-| Exclusive choice | Raise the selected option on `oc-recessed` via `SettingsChipGroup` or `SortableTabsStrip variant="active-pill"` for tabs. Use `intrinsicWidth` when the group fits its labels. A 9px track holds a 7px segment with 2px inset. The indicator moves in 160ms; text stays put. |
-| Workspace | 12px panel corners and 8px between separate working panels. Session tabs stay detached, 176×28px with a gently raised active tab. Preserve project icons, close slots, activity, title fade and preview styling. |
+| Exclusive choice | Raise the selected option on `oc-recessed` via `SettingsChipGroup` or `SortableTabsStrip variant="active-pill"` for tabs. Use `intrinsicWidth` when the group fits its labels. A 10px track holds a 7px segment with 2px inset. The indicator moves in 160ms; text stays put. |
+| Workspace | 13px panel corners and 10px between separate working panels. Session tabs stay detached, 176×28px with a gently raised active tab. Preserve project icons, close slots, activity, title fade and preview styling. |
 | Docked context or work status panel | `oc-panel-edge` with raised shadow, inset hairline and faint dark-theme top light. Use sidebar tone, halfway in light themes, via `usePageColors` for JS painting. A tile fill hides the tiles inside. Only floating over chat gets the dropdown edge. |
 | Menu, picker popup, autocomplete, floating comment or selection menu | `oc-glass-popover oc-glass-floating` for blur and floating elevation. No extra border or wrapper shadow. |
 | Tooltip | `oc-glass-tooltip`, 7px radius, 9px horizontal and 5px vertical padding, meta text and muted plain shortcut. First hover waits 400ms; movement among neighbouring controls opens immediately. |
 | Toast | Shared glass, 356px desktop width, 44px for a short message. Colour the 17px status icon. Keep the close cross inside at the end and its countdown ring for timed toasts. Respect fixed undo deadlines. |
-| Persistent overlays on the transcript | Opaque `oc-surface-floating oc-glass-floating` to avoid redrawing blur every streamed frame. Composer adds `oc-composer-sheen`, 14px corners and a stable edge. Match answer text size and indicate typing with the caret. |
-| Modal | Opaque `DialogContent` with `oc-modal-shadow` and 14px corners. Match sticky headers to the dialog. Use a semibold title, readable explanation and emphasis on the affected object. Focus the first field or window on open so focus skips the close cross. |
+| Persistent overlays on the transcript | Opaque `oc-surface-floating oc-glass-floating` to avoid redrawing blur every streamed frame. Composer adds `oc-composer-sheen`, 15px corners and a stable edge. Match answer text size and indicate typing with the caret. |
+| Modal | Opaque `DialogContent` with `oc-modal-shadow` and 15px corners. Match sticky headers to the dialog. Use a semibold title, readable explanation and emphasis on the affected object. Focus the first field or window on open so focus skips the close cross. |
 | Status banner | Use `Banner` for a panel-wide notice. Subtle tint, coloured icon, neutral text, no border. Local messages need only the icon and text. Combine repeated explanations while preserving what changed, affected items and available actions. |
 
 ## Edges and overrides

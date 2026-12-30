@@ -92,7 +92,7 @@ export function createNativeUserMessage(initial: UserMessageInput, initialContex
     const width = el('div');
     const bubble = el('div', undefined, { 'data-user-message-bubble': '', 'data-theme-part': 'user-message' });
     bubble.style.backgroundColor = 'var(--chat-user-message-bg)';
-    bubble.style.borderRadius = 'var(--radius-xl)';
+    bubble.style.borderRadius = 'var(--oc-radius-panel)';
     bubble.style.borderBottomRightRadius = 'var(--radius-sm)';
     const status = el('span', 'sr-only', { role: 'status' });
     const popup = createMessagePopup(element);
@@ -131,7 +131,7 @@ export function createNativeUserMessage(initial: UserMessageInput, initialContex
 
     const syncWaiting = () => {
         const show = waiting && shown;
-        syncClass(bubble, `px-5 py-3 shadow-none border ${show ? 'relative border-transparent' : 'border-primary/5'}`);
+        syncClass(bubble, `px-4 py-2.5 shadow-none border ${show ? 'relative border-transparent' : 'border-primary/5'}`);
         syncAttribute(bubble, 'data-user-message-waiting', show ? '' : undefined);
         if (waiting) {
             if (!status.parentElement) width.prepend(status);

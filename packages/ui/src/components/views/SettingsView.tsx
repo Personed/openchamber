@@ -777,7 +777,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClose, forceMobile
                 let resultIndex = 0;
                 return groupedSettingsSearchResults.map((group) => (
                   <div key={group.page} className="space-y-0.5">
-                    <div className="px-2 pb-0.5 pt-2 typography-micro font-medium text-muted-foreground">
+                    <div className="oc-section-caption px-2 pb-1 pt-3">
                       {group.pageTitle}
                     </div>
                     {group.results.map((result) => {
@@ -848,7 +848,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClose, forceMobile
                             onClick={() => openPage(page.slug)}
                             aria-current={selected ? 'page' : undefined}
                             className={cn(
-                              'oc-control-focus flex h-11 w-full items-center gap-2.5 rounded-md px-3 overflow-hidden outline-none sm:h-8 sm:gap-2 sm:px-2',
+                              'oc-control-focus flex h-11 w-full items-center gap-2.5 rounded-lg px-3 overflow-hidden outline-none transition-colors motion-reduce:transition-none sm:h-8 sm:gap-2 sm:px-2',
                               selected
                                 ? 'oc-selected text-foreground'
                                 : 'text-foreground hover:bg-interactive-hover'

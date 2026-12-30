@@ -531,7 +531,6 @@ button,
 /* Match chat footer background to input in WebKit to avoid dual-tone hover/focus */
 div[data-chat-input-footer="true"] {
   background: transparent !important;
-  border: none;
   box-shadow: none;
   -webkit-appearance: none;
 }

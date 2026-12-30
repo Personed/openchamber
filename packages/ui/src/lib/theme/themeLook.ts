@@ -75,7 +75,7 @@ function partRules(parts: ThemeParts): Rule[] {
       ['--surface-foreground', message.foreground],
       ['border', message.border ? edgeLine(message.border) : message.accentEdge ? '0 solid transparent' : undefined],
       ['border-inline-start', message.accentEdge ? edgeLine(message.accentEdge) : undefined],
-      ['border-radius', square ? '0' : round ? 'var(--radius-xl) var(--radius-xl) var(--radius-sm) var(--radius-xl)' : undefined],
+      ['border-radius', square ? '0' : round ? 'var(--oc-radius-panel) var(--oc-radius-panel) var(--radius-sm) var(--oc-radius-panel)' : undefined],
     ]);
   }
 

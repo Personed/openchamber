@@ -100,7 +100,7 @@ export function htmlRenderTheme(theme: Theme, metrics: HtmlRenderMetrics): HtmlR
             '--oc-corners': String(theme.corners ?? 1),
             '--oc-rem': `${metrics.rem}px`,
             '--oc-text': `${metrics.text}px`,
-            '--radius': `${metrics.rem * 0.5625 * (theme.corners ?? 1)}px`,
+            '--radius': `${metrics.rem * 0.625 * (theme.corners ?? 1)}px`,
             '--font-sans': metrics.sans,
             '--font-mono': metrics.mono,
             '--oc-quote-mark': primary.base,
@@ -145,7 +145,7 @@ const CHEVRON = 'linear-gradient(45deg,transparent 50%,var(--muted-foreground) 5
 const KIT_CSS = KIT_SHARED_CSS
     + '.oc-muted{color:var(--muted-foreground)}'
     + '.oc-num{font-variant-numeric:tabular-nums;text-align:end}'
-    + `.oc-table{overflow-x:auto;overscroll-behavior-x:none;border:1px solid color-mix(in srgb,var(--border) 70%,transparent);border-radius:${radius(0.5625)};background-color:var(--card)}`
+    + `.oc-table{overflow-x:auto;overscroll-behavior-x:none;border:1px solid color-mix(in srgb,var(--border) 70%,transparent);border-radius:${radius(0.625)};background-color:var(--card)}`
     + '.oc-table table{width:100%;border-collapse:collapse}'
     + '.oc-table th,.oc-table td{padding:.625em 1em;text-align:start;vertical-align:middle;border-bottom:1px solid color-mix(in srgb,var(--border) 40%,transparent)}'
     + '.oc-table th{font-weight:600}.oc-table td{color:color-mix(in srgb,var(--foreground) 90%,transparent)}'
@@ -167,7 +167,7 @@ const KIT_CSS = KIT_SHARED_CSS
     + '.oc-switch:checked::before{background-color:var(--oc-ink);transform:translateX(var(--oc-knob))}'
     + '.oc-switch:checked:dir(rtl)::before{transform:translateX(calc(var(--oc-knob) * -1))}'
     + `.oc-switch:disabled{opacity:.5;cursor:default}.oc-switch:focus-visible{${FOCUS_LINE};outline-offset:1.5px}`
-    + `.oc-segmented{display:inline-flex;width:fit-content;max-width:100%;gap:2px;padding:2px;box-sizing:border-box;overflow-x:auto;border-radius:${radius(0.5625)};background-color:${wash(5)}}`
+    + `.oc-segmented{display:inline-flex;width:fit-content;max-width:100%;gap:2px;padding:2px;box-sizing:border-box;overflow-x:auto;border-radius:${radius(0.625)};background-color:${wash(5)}}`
     + `.oc-segmented>button{display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:none;height:${rem(1.75)};padding:0 ${rem(0.625)};border:0;border-radius:${radius(0.4375)};background:transparent;color:var(--muted-foreground);font:inherit;font-size:${rem(0.8125)};font-weight:500;white-space:nowrap;cursor:pointer;transition:color .16s,background-color .16s,box-shadow .16s}`
     + '.oc-segmented>button:hover:where(:enabled){color:var(--foreground)}.oc-segmented>button:disabled{opacity:.5;cursor:default}'
     + `.oc-segmented>button:focus-visible{${FOCUS_LINE};outline-offset:-1.5px}`

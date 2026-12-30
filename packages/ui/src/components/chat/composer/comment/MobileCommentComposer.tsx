@@ -28,7 +28,7 @@ const commentLanguageContext = (knownSnippetTriggers: ReadonlySet<string>): Comp
 
 const MOBILE_COMMENT_RADIUS = '1.25rem';
 const MOBILE_COMMENT_MAX_LINES = 6;
-const FOOTER_ICON_BUTTON_CLASS = 'oc-control-focus flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--oc-text-intermediate)] outline-none enabled:hover:text-foreground';
+const FOOTER_ICON_BUTTON_CLASS = 'oc-control-focus flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--oc-text-intermediate)] outline-none transition-colors motion-reduce:transition-none enabled:hover:text-foreground';
 const FOOTER_PADDING_CLASS = 'px-1.5 py-1.5';
 const ICON_SIZE_CLASS = 'h-[18px] w-[18px]';
 const SEND_ICON_SIZE_CLASS = 'h-4 w-4';

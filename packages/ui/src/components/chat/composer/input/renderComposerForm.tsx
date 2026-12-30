@@ -490,14 +490,14 @@ export function renderComposerForm({
                                 boundGapPx={MOBILE_COMPOSER_BOUND_GAP_PX}
                                 className={cn(
                                     // oxlint-disable-next-line openchamber/no-physical-sides -- OverlayScrollbar anchors to physical right; .cm-content reserves the 12px right gutter inside the scroller
-                                    isMobile ? 'pl-3 pr-0' : 'pl-[13px] pr-0',
-                                    'min-h-[52px] relative z-10',
+                                    isMobile ? 'pl-3 pr-0' : 'pl-4 pr-0',
+                                    'min-h-[54px] relative z-10',
                                     suggestion && '[&_.cm-line::before]:max-w-full [&_.cm-line::before]:truncate [&_.cm-line::before]:opacity-100!',
                                     isComposerExpanded
                                         ? cn('h-full min-h-0', isMobile ? 'py-2.5' : 'pt-3.5 pb-4')
                                         : isMobile
                                             ? 'pt-4 pb-2.5'
-                                            : 'pt-3.5 pb-2',
+                                            : 'pt-3.5 pb-2.5',
                                     inputMode === 'shell' ? 'font-mono' : 'typography-markdown',
                                 )}
                             />

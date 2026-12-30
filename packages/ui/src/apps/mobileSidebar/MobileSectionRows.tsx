@@ -36,9 +36,10 @@ const putAwayRevealed = (): boolean => {
 const MobileCaption: React.FC<{
   label: string;
   collapsed: boolean;
+  plain?: boolean;
   statusIndicator?: React.ReactNode;
   onToggle: () => void;
-}> = ({ label, collapsed, statusIndicator = null, onToggle }) => {
+}> = ({ label, collapsed, plain = false, statusIndicator = null, onToggle }) => {
   const { t } = useI18n();
   return (
     <button
@@ -51,7 +52,7 @@ const MobileCaption: React.FC<{
       aria-label={collapsed ? t('sessions.sidebar.group.expandAria', { label }) : t('sessions.sidebar.group.collapseAria', { label })}
       style={{ touchAction: 'manipulation' }}
     >
-      <span className="min-w-0 truncate typography-ui-label font-medium text-muted-foreground">{label}</span>
+      <span data-mobile-caption="" className={cn('min-w-0 truncate oc-section-caption', plain && 'normal-case tracking-normal')}>{label}</span>
       <Icon name={collapsed ? 'arrow-right-s' : 'arrow-down-s'} className="size-4 shrink-0 text-muted-foreground" />
       {statusIndicator ? <span className="ms-0.5 inline-flex shrink-0 items-center">{statusIndicator}</span> : null}
     </button>
@@ -66,7 +67,7 @@ export const MobileZoneHeader: React.FC<{
   const statusIndicator = row.collapsed && row.collapsedNodes && row.collapsedNodes.length > 0
     ? <CollapsedSessionActivityIndicator nodes={row.collapsedNodes} />
     : null;
-  return <MobileCaption label={row.label ?? (isBuiltinActivityKey(row.activityKey) ? t(ACTIVITY_TITLE_KEY[row.activityKey]) : '')} collapsed={row.collapsed} statusIndicator={statusIndicator} onToggle={onToggle} />;
+  return <MobileCaption label={row.label ?? (isBuiltinActivityKey(row.activityKey) ? t(ACTIVITY_TITLE_KEY[row.activityKey]) : '')} collapsed={row.collapsed} plain={row.label !== undefined} statusIndicator={statusIndicator} onToggle={onToggle} />;
 };
 
 const MobileComputerHeading: React.FC<{
@@ -106,7 +107,7 @@ export const MobileProjectsCaption: React.FC<{
     ? <CollapsedSessionActivityIndicator nodes={row.collapsedNodes} />
     : null;
   if (row.computer) return <MobileComputerHeading nodeId={row.computer.nodeId} label={row.label ?? ''} collapsed={row.collapsed} statusIndicator={statusIndicator} onToggle={onToggle} />;
-  return <MobileCaption label={row.label ?? t('sessions.sidebar.activity.projectsTitle')} collapsed={row.collapsed} statusIndicator={statusIndicator} onToggle={onToggle} />;
+  return <MobileCaption label={row.label ?? t('sessions.sidebar.activity.projectsTitle')} collapsed={row.collapsed} plain={row.label !== undefined} statusIndicator={statusIndicator} onToggle={onToggle} />;
 };
 
 const HeaderIconButton: React.FC<{ icon: 'add' | 'git-branch'; label: string; onClick: () => void }> = ({ icon, label, onClick }) => (

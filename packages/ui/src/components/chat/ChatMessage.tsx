@@ -484,7 +484,7 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
         return null;
     }
 
-    const userMessageRadius = 'var(--radius-xl)';
+    const userMessageRadius = 'var(--oc-radius-panel)';
 
     return (
         <>
@@ -525,7 +525,7 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
                                                 borderRadius: userMessageRadius,
                                                 borderBottomRightRadius: 'var(--radius-sm)',
                                             }}
-                                            className={cn('px-5 py-3 shadow-none border', showSteerWait ? 'relative border-transparent' : 'border-primary/5')}
+                                            className={cn('px-4 py-2.5 shadow-none border', showSteerWait ? 'relative border-transparent' : 'border-primary/5')}
                                             data-user-message-bubble=""
                                             data-theme-part="user-message"
                                             data-user-message-waiting={showSteerWait ? '' : undefined}

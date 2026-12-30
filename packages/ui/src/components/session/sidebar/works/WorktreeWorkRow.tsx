@@ -485,10 +485,10 @@ export function WorktreeWorkRow(props: Props): React.ReactNode {
           if (isRowBoxClick(event)) openWork(event);
         }}
         className={cn(
-          'group/work relative my-0.5 flex cursor-pointer select-none rounded-md pe-2.5',
+          'group/work relative my-px flex cursor-pointer select-none rounded-lg pe-2.5 transition-colors duration-150 motion-reduce:transition-none',
           detailed ? 'py-1.5' : 'py-[5px]',
           detailed ? 'flex-col gap-px' : 'items-center gap-1.5',
-          selected ? 'oc-selected' : 'hover:bg-interactive-hover/60',
+          selected ? 'oc-selected' : 'hover:bg-interactive-hover/70',
         )}
       >
         <div className={cn('flex w-full min-w-0 flex-1 items-center gap-1.5', detailed && 'h-5')}>

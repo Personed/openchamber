@@ -101,7 +101,7 @@ export function SessionRowRename({
         data-session-row-box=""
         style={{ paddingInlineStart: sessionDetailedRowPaddingLeft(depth) }}
         className={cn(
-          'group relative my-0.5 flex items-center rounded-md pe-2.5',
+          'group relative my-px flex items-center rounded-lg pe-2.5 transition-colors duration-150 motion-reduce:transition-none',
           'py-1.5',
           isActive && !repeat && 'oc-selected session-row-raised text-interactive-selection-foreground',
         )}
@@ -143,7 +143,7 @@ export function SessionRowRename({
       data-session-row-box=""
       style={{ paddingInlineStart: sessionTreeRowPaddingLeft(depth) }}
       className={cn(
-        'group relative my-0.5 flex items-center gap-1.5 rounded-md py-[5px] pe-2.5',
+        'group relative my-px flex items-center gap-1.5 rounded-lg py-[5px] pe-2.5 transition-colors duration-150 motion-reduce:transition-none',
         isActive && !repeat && 'oc-selected session-row-raised text-interactive-selection-foreground',
       )}
     >

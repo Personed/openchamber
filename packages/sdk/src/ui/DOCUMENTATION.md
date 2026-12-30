@@ -56,6 +56,6 @@ Every `mountX(root, props)` returns `{ update(partial), dispose() }`.
 - Keyboard focus is a neutral `outline`, which takes no layout space. It sits inside the control, and outside only on solid buttons, checkboxes and switches, where an inner line would vanish. Text fields use their own edge. A list keeps focus itself, so the line goes on its active row. Disabled is `opacity: .5; pointer-events: none`.
 - Popups render inside the mount wrapper with `position: fixed`; a transformed ancestor would break placement, so guests should not transform the kit's parents.
 - The look sets native `accent-color` and `caret-color` inside `:where(:root)`, at zero specificity, so any rule of the page wins.
-- Radii scale from the `radius` token (`scaledRadius`), so square and round themes keep their character.
+- Radii scale from the `radius` token (`scaledRadius`). The default host radius is 10px; controls use 7px, `xs` controls 5px, popups 12px and checkboxes 4px, so square and round themes keep their character.
 - Forced colours drop fills and shadows. Controls with a 1px border get it drawn; every other control states its edge and selection in the `forced-colors` block of the look.
 - Tests run in `bun:test`, mostly without a DOM. Test the pure helpers (`navigation.ts`, `filterSelectOptions`, `splitTextMedia`, `clampProgress`); keep painting thin. `controls.test.ts` covers the button's feedback and the tabs' node reuse in happy-dom.

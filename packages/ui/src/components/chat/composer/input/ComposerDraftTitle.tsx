@@ -33,7 +33,7 @@ export function useDraftTitle({ heading, desktopTitle: desktop, mobile, selected
         const below = noProject ? project : inline ? branch : null;
         const title = (
             <div className={cn('w-full min-w-0 text-center', desktop && (below ? 'mb-3' : 'mb-7'))}>
-                <h1 className={cn('wrap-anywhere text-balance font-normal tracking-tight text-foreground', desktop ? 'min-h-[2lh] content-end text-2xl md:text-3xl' : 'text-3xl')}>
+                <h1 className={cn('wrap-anywhere text-balance text-[2rem] font-medium leading-[1.15] tracking-[-0.035em] text-foreground', desktop && 'min-h-[2lh] content-end')}>
                     {inline ? <>
                         {parts.before}
                         {mobile && parts.before.trim() ? <br /> : null}

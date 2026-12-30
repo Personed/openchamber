@@ -60,7 +60,7 @@ When presenting component choices to the maintainer, keep each question and each
 
 ## Rows and text
 
-- **Group by space.** Give the largest gap to the space above a muted, row-sized caption. That makes it read with the items that follow. Put weight and icons on those items.
+- **Group by space.** Give the largest gap to the space above a muted micro caption. That makes it read with the items that follow. Put weight and icons on those items.
 - **Keep icons inline.** A decorative icon starts the title at text size. Secondary lines start at the row edge to reclaim the width under it. Reserve a column for an identity mark people scan down the list, like an avatar. Keep it within the height of the text block.
 - **Match adjacent glyphs.** Use 16px in desktop composer footers, 17px on the context rail, 13px in message footers and 12px for sidebar marks. Provider logos may need 1px extra because they fill less of their box.
 - **Prefer one line.** Start with the title alone. Join necessary metadata with ` · ` where it fits. Truncate with full text in a tooltip on desktop. Keep explanations behind info hints, warnings and status visible. Keep rows compact within the typography scale.

@@ -59,12 +59,12 @@ export const DraftWelcome: React.FC<{ exiting?: boolean }> = ({ exiting = false 
             exiting && 'pointer-events-none opacity-0',
         )}>
             <div ref={mount} className="peer w-full empty:hidden" />
-            <h1 className="hidden w-full wrap-anywhere text-balance text-3xl font-normal tracking-tight text-foreground peer-empty:block">
+            <h1 className="hidden w-full wrap-anywhere text-balance text-[2rem] font-medium leading-[1.15] tracking-[-0.035em] text-foreground peer-empty:block">
                 {renderDraftTitle(draftHeading, projectLabel)}
             </h1>
             <DraftPresetChips
                 onSubmit={(starter) => useInputStore.getState().requestPresetSubmit(starter.submitText, starter.ref.type)}
-                className="oc-draft-starters mt-8 max-w-md"
+                className="oc-draft-starters mt-7 max-w-xl"
             />
         </div>
     );

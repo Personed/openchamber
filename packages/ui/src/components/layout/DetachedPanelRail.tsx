@@ -15,8 +15,8 @@ const RailButton: React.FC<{ icon: IconName; label: string; pressed?: boolean; t
         aria-pressed={pressed}
         onClick={onClick}
         className={cn(
-          'flex h-7 w-7 items-center justify-center rounded-md transition-colors',
-          pressed ? 'oc-selected text-interactive-selection-foreground' : 'text-muted-foreground hover:text-foreground',
+          'flex h-8 w-8 items-center justify-center rounded-lg transition-colors',
+          pressed ? 'oc-selected text-interactive-selection-foreground' : 'oc-quiet-icon hover:text-foreground',
         )}
       >
         <Icon name={icon} className="size-[1.0625rem]" />
@@ -34,7 +34,7 @@ export const DetachedPanelRail: React.FC<{ horizontal: boolean }> = ({ horizonta
       aria-label={t('contextRail.aria.rail')}
       className={cn(
         'flex flex-shrink-0 items-center justify-between',
-        horizontal ? 'h-11 w-full flex-row px-2' : 'h-full w-10 flex-col pe-1 pb-2 pt-2',
+        horizontal ? 'h-11 w-full flex-row px-2' : 'h-full w-11 flex-col pe-1.5 pb-2 pt-2',
       )}
     >
       <RailButton icon="external-link" label={t('contextPanel.window.show')} pressed tooltipSide={tooltipSide} onClick={showContextPanelWindow} />

@@ -293,7 +293,7 @@ describe('htmlRenderTheme', () => {
     test('scales the kit\'s corners with the theme, down to square ones', () => {
         const fonts = { rem: 16, text: 14, sans: 'sans-serif', mono: 'monospace' };
         const base = getDefaultTheme(false);
-        expect(htmlRenderTheme(base, fonts).variables).toMatchObject({ '--oc-corners': '1', '--radius': '9px' });
+        expect(htmlRenderTheme(base, fonts).variables).toMatchObject({ '--oc-corners': '1', '--radius': '10px' });
         expect(htmlRenderTheme({ ...base, corners: 0 }, fonts).variables).toMatchObject({ '--oc-corners': '0', '--radius': '0px' });
     });
 

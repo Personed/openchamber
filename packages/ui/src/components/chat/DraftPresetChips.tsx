@@ -43,10 +43,10 @@ type DraftPresetChipsProps = {
 const TRASH_DROPPABLE_ID = '__draft-starter-trash__';
 
 const CHIP_ICON_BUTTON_CLASS =
-    'inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-transparent transition-colors';
+    'inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-transparent transition-colors';
 
 const CHIP_CLASS =
-    'group inline-flex h-6 touch-none select-none items-center gap-1.5 rounded-full px-2.5 typography-meta text-muted-foreground transition-colors hover:text-foreground focus-visible:text-foreground';
+    'group inline-flex h-8 touch-none select-none items-center gap-1.5 rounded-full border border-edge-muted px-3 typography-meta text-muted-foreground transition-colors hover:border-edge hover:bg-interactive-hover/60 hover:text-foreground focus-visible:text-foreground';
 
 
 const SortableChip: React.FC<{
