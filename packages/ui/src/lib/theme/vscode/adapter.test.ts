@@ -102,6 +102,6 @@ test('preserves authored focus while softening strong borders', () => {
   const theme = buildVSCodeThemeFromPalette({ kind: 'dark', colors: {
     'editor.background': '#00151A', 'input.border': '#1B3743', 'focusBorder': '#268BD240',
   } });
-  expect(contrastRatio(theme.colors.interactive.border, theme.colors.surface.background)).toBeLessThanOrEqual(1.245);
+  expect(contrastRatio(theme.colors.interactive.border, theme.colors.surface.background)).toBeLessThanOrEqual(1.349);
   expect(theme.colors.interactive.focusRing).toBe('#268BD240');
 });

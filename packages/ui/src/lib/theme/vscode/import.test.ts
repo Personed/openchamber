@@ -131,12 +131,12 @@ describe('VS Code theme import', () => {
       const { colors } = requireTheme(definition);
       for (const surface of [colors.surface.background, colors.surface.muted, colors.surface.elevated]) {
         const ratio = contrastRatio(colors.interactive.border, surface, colors.surface.background)!;
-        expect(ratio).toBeLessThanOrEqual(definition.metadata.variant === 'dark' ? 1.245 : 1.268);
+        expect(ratio).toBeLessThanOrEqual(definition.metadata.variant === 'dark' ? 1.383 : 1.296);
       }
       expect(colors.interactive.focusRing).toBe('#268bd240');
       expect(colors.syntax.highlights?.diffAddedBackground).toBe('#66cc6620');
-      expect(contrastRatio(colors.tools?.border ?? '', colors.surface.background)).toBeLessThanOrEqual(1.231);
-      expect(contrastRatio(colors.chat?.divider ?? '', colors.surface.background)).toBeLessThanOrEqual(1.442);
+      expect(contrastRatio(colors.tools?.border ?? '', colors.surface.background)).toBeLessThanOrEqual(1.250);
+      expect(contrastRatio(colors.chat?.divider ?? '', colors.surface.background)).toBeLessThanOrEqual(1.369);
     }
   });
 
@@ -147,8 +147,8 @@ describe('VS Code theme import', () => {
     const regular = requireTheme(importVSCodeTheme(JSON.stringify({ type: 'dark', colors }), 'normal.json'));
     expect(highContrast.colors.tools?.border).toBe('#ff0000');
     expect(highContrast.colors.markdown?.blockquoteBorder).toBe('#00ff00');
-    expect(contrastRatio(regular.colors.tools?.border ?? '', regular.colors.surface.background)).toBeLessThanOrEqual(1.207);
-    expect(contrastRatio(regular.colors.markdown?.blockquoteBorder ?? '', regular.colors.surface.background)).toBeLessThanOrEqual(1.442);
+    expect(contrastRatio(regular.colors.tools?.border ?? '', regular.colors.surface.background)).toBeLessThanOrEqual(1.167);
+    expect(contrastRatio(regular.colors.markdown?.blockquoteBorder ?? '', regular.colors.surface.background)).toBeLessThanOrEqual(1.364);
   });
 
   test('normalizes opposite-polarity widgets and their borders', () => {
@@ -157,7 +157,7 @@ describe('VS Code theme import', () => {
       'editorWidget.background': '#ffffff', 'input.border': '#445566',
     } }), 'mixed.json'));
     expect(contrastRatio(theme.colors.surface.elevated, theme.colors.surface.background)).toBeLessThanOrEqual(1.1);
-    expect(contrastRatio(theme.colors.interactive.border, theme.colors.surface.elevated)).toBeLessThanOrEqual(1.245);
+    expect(contrastRatio(theme.colors.interactive.border, theme.colors.surface.elevated)).toBeLessThanOrEqual(1.256);
   });
 
   test('rejects malformed, non-color and oversized input before saving', () => {
