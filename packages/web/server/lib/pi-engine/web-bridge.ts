@@ -8,6 +8,7 @@ import type { Application } from '../shared/http-contracts.js';
 import type { JsonObject, JsonValue } from '../shared/json-values.js';
 import { isRecord, isString } from '../shared/object-guards.js';
 import { PI_CODING_AGENT_VERSION, toJsonValue, type SessionWireModelRef } from './contracts.js';
+import { runExecuteScript } from './execute-tool.js';
 import { startPiEngineServer, type PiEngineInstance } from './server.js';
 
 export type PiResolutionSnapshot = Awaited<ReturnType<ReturnType<typeof createOpenCodeResolutionRuntime>['getOpenCodeResolutionSnapshot']>>;
@@ -74,6 +75,7 @@ export interface PiWebBridgeDependencies {
   fallbackResolutionSnapshot: (settings: { opencodeBinary?: unknown } | null) => Promise<PiResolutionSnapshot>;
   fallbackUpgradeCapability: () => OpenCodeUpgradeCapability;
   fallbackTriggerHealthCheck: () => Promise<void>;
+  prepareManagedConfig?: (() => Promise<ReadonlyArray<string>>) | undefined;
 }
 
 const ACTION_TOOL_PARAMETERS: JsonObject = {
@@ -236,19 +238,46 @@ export const createPiWebBridge = (deps: PiWebBridgeDependencies) => {
         description: def.description,
         parameters: ACTION_TOOL_PARAMETERS,
         executor: async (input, context): Promise<JsonValue> => {
+          const { parameters, ...rest } = input;
+          const flattened = isRecord(parameters) ? { ...rest, ...parameters } : input;
           const payload: PiWebBridgeAgentToolPayload = {
             tool: def.name,
-            input,
+            input: flattened,
             sessionID: context.sessionID,
             contextDirectory: context.directory,
           };
           if (isString(context.messageID)) payload.messageID = context.messageID;
           if (isString(context.callID)) payload.callID = context.callID;
           const result = await deps.executeAgentTool(payload);
-          return toJsonValue(result);
+          const wireResult = toJsonValue(result);
+          return {
+            output: JSON.stringify(wireResult),
+            metadata: { openchamber: wireResult },
+          };
         },
       });
     }
+    engine.registerCustomTool({
+      name: 'execute',
+      label: 'Execute',
+      description: 'Execute JavaScript code with OpenChamber tools.*',
+      parameters: {
+        type: 'object',
+        properties: { code: { type: 'string', description: 'Async JavaScript body' } },
+        required: ['code'],
+      },
+      executor: async (input, context): Promise<JsonValue> => {
+        const latestSettings = await deps.readSettings().catch(() => null);
+        const toolNames = enabledToolDefinitions(latestSettings).map((d) => d.name);
+        const code = isString(input.code) ? input.code : '';
+        return runExecuteScript({
+          code,
+          toolNames,
+          context,
+          executeAgentTool: (payload) => deps.executeAgentTool(payload),
+        });
+      },
+    });
   };
 
   const handleTurnFailed = async (input: {
@@ -312,9 +341,11 @@ export const createPiWebBridge = (deps: PiWebBridgeDependencies) => {
     const defaultDirectory = (await deps.getDefaultDirectory()) || process.cwd();
     const password = await deps.ensurePassword();
     const agentDir = path.join(deps.dataDir, 'pi-agent');
+    const extraSkillDirs = deps.prepareManagedConfig ? await deps.prepareManagedConfig() : [];
     const engine = await startPiEngineServer({
       defaultDirectory,
       agentDir,
+      extraSkillDirs,
       host: '127.0.0.1',
       port: 0,
       password: password ?? undefined,
@@ -440,7 +471,7 @@ export const createPiWebBridge = (deps: PiWebBridgeDependencies) => {
       detectedSourceNow: 'bundled',
       launchBinary: null,
       launchArgs: [],
-      launchWrapperType: null,
+      launchWrapperType: 'bundled-server',
       viaWsl: false,
       wslBinary: null,
       wslPath: null,

@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import type { AssistantMessage, ImageContent, TextContent, ToolCall, ToolResultMessage } from '@earendil-works/pi-ai';
 import type { JsonObject } from '../shared/json-values.js';
-import { isNumber, isRecord, isString } from '../shared/object-guards.js';
+import { asNonEmptyString, isNumber, isRecord, isString } from '../shared/object-guards.js';
 import { toJsonObject, type SessionWireModelRef } from './contracts.js';
 import { mapPiStopReason, mapPiToolNameToWire, piUsageToTokens } from './events.js';
 
@@ -352,12 +352,17 @@ export const projectEntriesToWireMessages = (options: ProjectMessagesOptions): J
           text,
         });
       } else if (entry.customType === 'openchamber-synthetic') {
-        result.push({
-          id: wireId,
+        const det = isRecord(entry.details) ? entry.details : null;
+        const projected: JsonObject = {
+          id: (det ? asNonEmptyString(det.id) : null) ?? wireId,
           type: 'synthetic',
           time: { created },
           text,
-        });
+        };
+        const desc = det ? asNonEmptyString(det.description) : null;
+        if (desc) projected.description = desc;
+        if (det && isRecord(det.metadata)) projected.metadata = toJsonObject(det.metadata);
+        result.push(projected);
       } else if (entry.display !== false) {
         result.push({
           id: wireId,

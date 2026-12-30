@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { loadSkills } from '@earendil-works/pi-coding-agent';
 import type { Request, Response } from '../shared/http-contracts.js';
@@ -11,43 +11,20 @@ import { AGENT_DIR, COMMAND_DIR, SKILL_DIR, readConfigLayers } from '../opencode
 import { parseModelSelection } from '../opencode/config-v2.js';
 import {
   buildLocationInfo,
-  nextEngineId,
   PI_CODING_AGENT_VERSION,
   PI_COMPAT_OPENCODE_VERSION,
   resolveDirectoryFromRequest,
   toJsonObject,
 } from './contracts.js';
 import type { PiEventHub } from './events.js';
+import { PiFileWatchRuntime } from './file-watch.js';
+import { collectMarkdownFiles, stripFrontmatterBlock } from './markdown-resources.js';
+import { collectMcpServerConfigs, probeMcpServer } from './mcp-probe.js';
 import type { PiModelsAndAuthRuntime } from './models-and-auth.js';
 import type { PiSessionRuntime } from './session-runtime.js';
+import type { ShellJobsRuntime } from './shell-jobs.js';
 
 const execFileAsync = promisify(execFile);
-
-interface ShellJob {
-  id: string;
-  status: 'running' | 'exited' | 'timeout' | 'killed';
-  command: string;
-  cwd: string;
-  shell: string;
-  file: string;
-  pid?: number | undefined;
-  exit?: number | undefined;
-  signal?: string | undefined;
-  output: string;
-  time: {
-    started: number;
-    completed?: number | undefined;
-  };
-  child?: ChildProcess | undefined;
-}
-
-interface FrontmatterMeta {
-  description?: string;
-  model?: string;
-  mode?: string;
-  hidden?: boolean;
-  body: string;
-}
 
 export interface PiResourcesDependencies {
   agentDir: string;
@@ -55,53 +32,20 @@ export interface PiResourcesDependencies {
   events: PiEventHub;
   models: PiModelsAndAuthRuntime;
   sessions: PiSessionRuntime;
+  shellJobs: ShellJobsRuntime;
   getServerUrl: () => string;
+  extraSkillDirs?: ReadonlyArray<string> | undefined;
 }
-
-const stripFrontmatterBlock = (raw: string): FrontmatterMeta => {
-  const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
-  if (!match) return { body: raw };
-  const meta: FrontmatterMeta = { body: match[2] ?? '' };
-  for (const line of (match[1] ?? '').split(/\r?\n/)) {
-    const colon = line.indexOf(':');
-    if (colon <= 0) continue;
-    const key = line.slice(0, colon).trim();
-    const val = line.slice(colon + 1).trim().replace(/^["']|["']$/g, '');
-    if (key === 'description') meta.description = val;
-    if (key === 'model') meta.model = val;
-    if (key === 'mode') meta.mode = val;
-    if (key === 'hidden') meta.hidden = val === 'true';
-  }
-  return meta;
-};
-
-const collectMarkdownFiles = (dir: string): Array<{ name: string; filePath: string; content: string }> => {
-  if (!fs.existsSync(dir)) return [];
-  const items: Array<{ name: string; filePath: string; content: string }> = [];
-  try {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
-      const filePath = path.join(dir, entry.name);
-      items.push({
-        name: entry.name.slice(0, -3),
-        filePath,
-        content: fs.readFileSync(filePath, 'utf8'),
-      });
-    }
-  } catch {
-    return [];
-  }
-  return items;
-};
 
 export class PiResourcesHandler {
   private readonly deps: PiResourcesDependencies;
-  private readonly shellJobs = new Map<string, ShellJob>();
-  private readonly mcpStatus = new Map<string, 'connected' | 'disabled' | 'pending'>();
+  private readonly mcpStatus = new Map<string, { status: 'connected' | 'disabled' | 'failed'; error?: string | undefined }>();
   private readonly projectOverrides = new Map<string, JsonObject>();
+  private readonly fileWatch: PiFileWatchRuntime;
 
   constructor(deps: PiResourcesDependencies) {
     this.deps = deps;
+    this.fileWatch = new PiFileWatchRuntime(deps.events);
   }
 
   private resolveSafePath(directory: string, rawPath: string): string {
@@ -136,6 +80,7 @@ export class PiResourcesHandler {
         description: d.description,
         mode: d.mode,
         hidden: d.hidden,
+        native: true,
         request: defaultRequest,
         permissions: [],
       });
@@ -145,14 +90,16 @@ export class PiResourcesHandler {
       for (const file of collectMarkdownFiles(dir)) {
         const meta = stripFrontmatterBlock(file.content);
         const parsedModel = meta.model ? parseModelSelection(meta.model) : null;
+        const existing = agentsByName.get(file.name);
         const entry: JsonObject = {
           id: file.name,
-          name: file.name,
+          name: existing && isString(existing.name) ? existing.name : file.name,
           mode: meta.mode === 'subagent' || meta.mode === 'all' ? meta.mode : 'primary',
           hidden: Boolean(meta.hidden),
           request: defaultRequest,
           permissions: [],
         };
+        if (existing?.native === true) entry.native = true;
         if (meta.description) entry.description = meta.description;
         if (meta.body.trim()) entry.system = meta.body.trim();
         if (parsedModel) {
@@ -162,6 +109,10 @@ export class PiResourcesHandler {
           };
           if (parsedModel.variant) modelObj.variant = parsedModel.variant;
           entry.model = modelObj;
+        }
+        if (meta.disabled) {
+          agentsByName.delete(file.name);
+          continue;
         }
         agentsByName.set(file.name, entry);
       }
@@ -174,6 +125,10 @@ export class PiResourcesHandler {
       if (section) {
         for (const [id, raw] of Object.entries(section)) {
           if (!isRecord(raw)) continue;
+          if (raw.disable === true || raw.disabled === true) {
+            agentsByName.delete(id);
+            continue;
+          }
           const prev = agentsByName.get(id) ?? {
             id,
             name: id,
@@ -208,10 +163,16 @@ export class PiResourcesHandler {
     const loaded = loadSkills({
       cwd: directory,
       agentDir: this.deps.agentDir,
-      skillPaths: [SKILL_DIR, path.join(directory, '.opencode', 'skills')],
+      skillPaths: [
+        SKILL_DIR,
+        path.join(os.homedir(), '.agents', 'skills'),
+        path.join(directory, '.opencode', 'skills'),
+        path.join(directory, '.agents', 'skills'),
+        ...(this.deps.extraSkillDirs ?? []),
+      ],
       includeDefaults: true,
     });
-    return loaded.skills.map((skill) => {
+    const skills: JsonObject[] = loaded.skills.map((skill) => {
       let content = '';
       try {
         content = fs.readFileSync(skill.filePath, 'utf8');
@@ -227,13 +188,25 @@ export class PiResourcesHandler {
         content,
       };
     });
+    if (!skills.some((s) => s.id === 'opencode' || s.name === 'OpenCode')) {
+      skills.push({
+        id: 'opencode',
+        name: 'OpenCode',
+        description: 'OpenCode built-in documentation and workflow guide',
+        autoinvoke: false,
+        path: '<built-in>',
+        source: 'opencode',
+        content: '',
+      });
+    }
+    return skills;
   }
 
   private listCommands(directory: string): JsonObject[] {
     const byName = new Map<string, JsonObject>();
     byName.set('init', {
       name: 'init',
-      description: 'Analyze the repository and create or update AGENTS.md',
+      description: 'guided AGENTS.md setup',
     });
     for (const dir of [
       COMMAND_DIR,
@@ -287,19 +260,31 @@ export class PiResourcesHandler {
     return out;
   }
 
-  private listMcpServers(directory: string): JsonObject[] {
-    const layers = readConfigLayers(directory);
-    const mcpObj = isRecord(layers.mergedConfig.mcp) ? layers.mergedConfig.mcp : {};
+  private async listMcpServers(directory: string): Promise<JsonObject[]> {
+    const configs = collectMcpServerConfigs(directory);
     const out: JsonObject[] = [];
-    for (const [name, raw] of Object.entries(mcpObj)) {
-      if (!isRecord(raw)) continue;
-      const enabled = raw.enabled !== false;
-      const override = this.mcpStatus.get(name);
-      const status = override ?? (enabled ? 'connected' : 'disabled');
-      out.push({
-        name,
-        status: { status },
-      });
+    for (const cfg of configs) {
+      if (cfg.disabled) {
+        this.mcpStatus.set(cfg.name, { status: 'disabled' });
+        out.push({ name: cfg.name, status: { status: 'disabled' } });
+        continue;
+      }
+      if (cfg.policyDenied) {
+        const denied = { status: 'disabled' as const };
+        this.mcpStatus.set(cfg.name, denied);
+        out.push({ name: cfg.name, status: { status: 'disabled' } });
+        continue;
+      }
+      const existing = this.mcpStatus.get(cfg.name);
+      if (existing && existing.status === 'disabled') {
+        out.push({ name: cfg.name, status: { status: 'disabled' } });
+        continue;
+      }
+      const probed = await probeMcpServer(cfg, directory);
+      this.mcpStatus.set(cfg.name, probed);
+      const statusObj: JsonObject = { status: probed.status };
+      if (probed.error) statusObj.error = probed.error;
+      out.push({ name: cfg.name, status: statusObj });
     }
     return out;
   }
@@ -452,6 +437,7 @@ export class PiResourcesHandler {
     }
 
     if (req.method === 'PATCH' && pathname === '/api/experimental/config') {
+      this.mcpStatus.clear();
       await this.deps.models.syncConfigProviders(directory);
       this.deps.events.emit('config.updated', {}, { directory });
       res.status(204).end();
@@ -465,7 +451,7 @@ export class PiResourcesHandler {
     }
 
     if (req.method === 'GET' && pathname === '/api/mcp') {
-      res.json({ location, data: this.listMcpServers(directory) });
+      res.json({ location, data: await this.listMcpServers(directory) });
       return true;
     }
 
@@ -478,12 +464,32 @@ export class PiResourcesHandler {
     if (mcpMatch) {
       const serverName = decodeURIComponent(mcpMatch[1] ?? '');
       const action = mcpMatch[2];
-      if (action === 'connect') {
-        this.mcpStatus.set(serverName, 'connected');
-      } else if (action === 'disconnect' || req.method === 'DELETE') {
-        this.mcpStatus.set(serverName, 'disabled');
-      } else if (req.method === 'PUT') {
-        this.mcpStatus.set(serverName, 'connected');
+      if (action === 'connect' || (!action && req.method === 'PUT')) {
+        const cfg = collectMcpServerConfigs(directory).find((item) => item.name === serverName);
+        if (!cfg) {
+          res.status(404).json({ error: `MCP server ${serverName} not found` });
+          return true;
+        }
+        if (cfg.policyDenied) {
+          res.status(403).json({ error: 'Blocked by policy' });
+          return true;
+        }
+        if (cfg.disabled) {
+          res.status(400).json({ error: 'MCP server is disabled' });
+          return true;
+        }
+        const probed = await probeMcpServer(cfg, directory);
+        this.mcpStatus.set(serverName, probed);
+        this.deps.events.emit('mcp.status.changed', { server: serverName }, { directory });
+        if (probed.status === 'failed') {
+          res.status(502).json({ error: probed.error ?? 'Failed to connect to MCP server' });
+          return true;
+        }
+        res.status(204).end();
+        return true;
+      }
+      if (action === 'disconnect' || req.method === 'DELETE') {
+        this.mcpStatus.set(serverName, { status: 'disabled' });
       }
       this.deps.events.emit('mcp.status.changed', { server: serverName }, { directory });
       res.status(204).end();
@@ -543,22 +549,21 @@ export class PiResourcesHandler {
 
     if (req.method === 'POST' && pathname === '/api/experimental/fs/write') {
       const body = isRecord(req.body) ? req.body : {};
-      const rel = asNonEmptyString(body.path);
-      const content = isString(body.content) ? body.content : '';
+      const rel = asNonEmptyString(body.path) ?? asNonEmptyString(req.query?.path);
       if (!rel) {
         res.status(400).json({ error: 'path is required' });
         return true;
       }
       const target = this.resolveSafePath(directory, rel);
       fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, content, 'utf8');
+      if (Buffer.isBuffer(req.body)) {
+        fs.writeFileSync(target, req.body);
+      } else {
+        const content = isString(body.content) ? body.content : '';
+        fs.writeFileSync(target, content, 'utf8');
+      }
       this.deps.events.emit('filesystem.changed', { file: target }, { directory });
       res.json({ location, data: { path: target } });
-      return true;
-    }
-
-    if ((req.method === 'POST' || req.method === 'DELETE') && pathname === '/api/experimental/fs/watch') {
-      res.status(204).end();
       return true;
     }
 
@@ -626,133 +631,12 @@ export class PiResourcesHandler {
       return true;
     }
 
-    if (pathname === '/api/shell') {
-      if (req.method === 'GET') {
-        const items = Array.from(this.shellJobs.values()).map((j) => ({
-          id: j.id,
-          status: j.status,
-          command: j.command,
-          cwd: j.cwd,
-          shell: j.shell,
-          file: j.file,
-          pid: j.pid,
-          exit: j.exit,
-          signal: j.signal,
-          metadata: {},
-          time: j.time,
-        }));
-        res.json({ location, data: items });
-        return true;
-      }
-      if (req.method === 'POST') {
-        const body = isRecord(req.body) ? req.body : {};
-        const command = asNonEmptyString(body.command);
-        if (!command) {
-          res.status(400).json({ error: 'command is required' });
-          return true;
-        }
-        const id = nextEngineId('sh');
-        const shellBin = process.env.SHELL || '/bin/bash';
-        const child = spawn(shellBin, ['-lc', command], { cwd: directory, stdio: ['ignore', 'pipe', 'pipe'] });
-        const job: ShellJob = {
-          id,
-          status: 'running',
-          command,
-          cwd: directory,
-          shell: shellBin,
-          file: '',
-          pid: child.pid,
-          output: '',
-          time: { started: Date.now() },
-          child,
-        };
-        child.stdout?.on('data', (chunk: Buffer) => {
-          job.output += chunk.toString('utf8');
-        });
-        child.stderr?.on('data', (chunk: Buffer) => {
-          job.output += chunk.toString('utf8');
-        });
-        child.on('exit', (code, sig) => {
-          if (job.status === 'running') {
-            job.status = 'exited';
-          }
-          if (code !== null) job.exit = code;
-          if (sig) job.signal = sig;
-          job.time.completed = Date.now();
-          this.deps.events.emit('shell.exited', { id, status: job.status, exit: job.exit }, { directory });
-        });
-        this.shellJobs.set(id, job);
-        const info = {
-          id: job.id,
-          status: job.status,
-          command: job.command,
-          cwd: job.cwd,
-          shell: job.shell,
-          file: job.file,
-          pid: job.pid,
-          metadata: {},
-          time: job.time,
-        };
-        this.deps.events.emit('shell.created', { info }, { directory });
-        res.json({ location, data: info });
-        return true;
-      }
-    }
-
-    const shellOutputMatch = pathname.match(/^\/api\/shell\/([^/]+)\/output$/);
-    if (req.method === 'GET' && shellOutputMatch) {
-      const job = this.shellJobs.get(decodeURIComponent(shellOutputMatch[1] ?? ''));
-      if (!job) {
-        res.status(404).json({ error: 'Shell job not found' });
-        return true;
-      }
-      res.json({
-        location,
-        data: {
-          output: job.output,
-          cursor: job.output.length,
-          size: job.output.length,
-          truncated: false,
-        },
-      });
+    if (this.fileWatch.handleRequest(req, res, pathname, directory)) {
       return true;
     }
 
-    const shellIdMatch = pathname.match(/^\/api\/shell\/([^/]+)$/);
-    if (shellIdMatch) {
-      const id = decodeURIComponent(shellIdMatch[1] ?? '');
-      const job = this.shellJobs.get(id);
-      if (!job) {
-        res.status(404).json({ error: 'Shell job not found' });
-        return true;
-      }
-      if (req.method === 'GET') {
-        res.json({
-          location,
-          data: {
-            id: job.id,
-            status: job.status,
-            command: job.command,
-            cwd: job.cwd,
-            shell: job.shell,
-            file: job.file,
-            pid: job.pid,
-            exit: job.exit,
-            signal: job.signal,
-            metadata: {},
-            time: job.time,
-          },
-        });
-        return true;
-      }
-      if (req.method === 'DELETE') {
-        job.status = 'killed';
-        job.child?.kill('SIGTERM');
-        this.shellJobs.delete(id);
-        this.deps.events.emit('shell.deleted', { id }, { directory });
-        res.status(204).end();
-        return true;
-      }
+    if (this.deps.shellJobs.handleRequest(req, res, pathname, directory, location)) {
+      return true;
     }
 
     if (req.method === 'GET' && pathname === '/api/websearch/provider') {
@@ -770,24 +654,11 @@ export class PiResourcesHandler {
       return true;
     }
 
-    if (req.method === 'GET' && pathname === '/api/experimental/job') {
-      res.json({ location, data: [] });
-      return true;
-    }
-
-    const jobCancelMatch = pathname.match(/^\/api\/experimental\/job\/([^/]+)\/cancel$/);
-    if (req.method === 'POST' && jobCancelMatch) {
-      res.status(204).end();
-      return true;
-    }
-
     return false;
   }
 
   dispose(): void {
-    for (const job of this.shellJobs.values()) {
-      job.child?.kill('SIGTERM');
-    }
-    this.shellJobs.clear();
+    this.fileWatch.dispose();
+    this.deps.shellJobs.dispose();
   }
 }

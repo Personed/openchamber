@@ -90,7 +90,9 @@ export interface SessionEventBindingOptions {
   directory: string;
   getAgent: () => string;
   getVariant: () => string | undefined;
-  onAssistantEnd?: (message: AssistantMessage, assistantMessageID: string) => void;
+  getStartSnapshot?: () => string | undefined;
+  onAssistantEnd?: (message: AssistantMessage, assistantMessageID: string, touchedFiles?: ReadonlyArray<string>) => Promise<void> | void;
+  onToolFilesTouched?: (assistantMessageID: string, touchedFiles: ReadonlyArray<string>) => Promise<void> | void;
   onRunSettled?: (outcome: 'succeeded' | 'failed' | 'interrupted', errorMessage?: string) => void;
 }
 
@@ -161,6 +163,10 @@ export class PiEventHub {
   attachSession(session: AgentSession, options: SessionEventBindingOptions): () => void {
     let activeStep: ActiveStepTracker | null = null;
     let lastErrorMessage: string | undefined;
+    let lastAssistantMessageID: string | undefined;
+    const assistantMessageIDByCallID = new Map<string, string>();
+    const touchedFiles = new Set<string>();
+    let pendingAssistantEnd: Promise<void> | null = null;
 
     const closeOpenBlock = (contentIndex: number, block: ActiveBlockTracker) => {
       if (!activeStep) return;
@@ -192,6 +198,7 @@ export class PiEventHub {
     const ensureAssistantStep = (message: AssistantMessage): ActiveStepTracker => {
       if (activeStep) return activeStep;
       const assistantMessageID = nextEngineId('msg');
+      lastAssistantMessageID = assistantMessageID;
       const modelObj: JsonObject = {
         providerID: String(message.provider),
         id: message.model,
@@ -208,13 +215,16 @@ export class PiEventHub {
         blocksByContentIndex: new Map(),
         startedToolCalls: new Set(),
       };
-      this.emit('session.step.started', {
+      const stepData: JsonObject = {
         sessionID: options.sessionID,
         assistantMessageID,
         agent: options.getAgent(),
         model: modelObj,
         started,
-      }, { directory: options.directory, durableSessionID: options.sessionID });
+      };
+      const startSnap = options.getStartSnapshot?.();
+      if (startSnap) stepData.snapshot = startSnap;
+      this.emit('session.step.started', stepData, { directory: options.directory, durableSessionID: options.sessionID });
       return activeStep;
     };
 
@@ -358,6 +368,7 @@ export class PiEventHub {
           closeOpenBlock(sub.contentIndex, block);
         }
         const callID = sub.toolCall.id;
+        assistantMessageIDByCallID.set(callID, step.assistantMessageID);
         if (!step.startedToolCalls.has(callID)) {
           step.startedToolCalls.add(callID);
           this.emit('session.tool.input.started', {
@@ -378,10 +389,11 @@ export class PiEventHub {
       }
     };
 
-    return session.subscribe((event) => {
+    return session.subscribe(async (event) => {
       switch (event.type) {
         case 'agent_start':
           lastErrorMessage = undefined;
+          touchedFiles.clear();
           this.emit('session.execution.started', {
             sessionID: options.sessionID,
           }, { directory: options.directory, durableSessionID: options.sessionID });
@@ -435,14 +447,19 @@ export class PiEventHub {
                 },
               }, { directory: options.directory, durableSessionID: options.sessionID });
             }
-            options.onAssistantEnd?.(event.message, step.assistantMessageID);
+            const maybePromise = options.onAssistantEnd?.(event.message, step.assistantMessageID, Array.from(touchedFiles));
+            if (maybePromise) pendingAssistantEnd = Promise.resolve(maybePromise);
             activeStep = null;
           }
           break;
         }
 
         case 'tool_execution_start': {
-          const assistantMessageID = activeStep?.assistantMessageID ?? nextEngineId('msg');
+          const assistantMessageID = activeStep?.assistantMessageID
+            ?? assistantMessageIDByCallID.get(event.toolCallId)
+            ?? lastAssistantMessageID
+            ?? nextEngineId('msg');
+          assistantMessageIDByCallID.set(event.toolCallId, assistantMessageID);
           if (activeStep && !activeStep.startedToolCalls.has(event.toolCallId)) {
             activeStep.startedToolCalls.add(event.toolCallId);
             this.emit('session.tool.input.started', {
@@ -453,6 +470,13 @@ export class PiEventHub {
             }, { directory: options.directory, durableSessionID: options.sessionID });
           }
           const argsVal = toJsonValue(event.args ?? {});
+          const wireTool = mapPiToolNameToWire(event.toolName);
+          if ((wireTool === 'edit' || wireTool === 'write' || wireTool === 'patch') && isRecord(argsVal)) {
+            const targetPath = isString(argsVal.filePath)
+              ? argsVal.filePath
+              : (isString(argsVal.path) ? argsVal.path : (isString(argsVal.file) ? argsVal.file : ''));
+            if (targetPath) touchedFiles.add(targetPath);
+          }
           this.emit('session.tool.called', {
             sessionID: options.sessionID,
             assistantMessageID,
@@ -464,19 +488,26 @@ export class PiEventHub {
         }
 
         case 'tool_execution_update': {
-          const assistantMessageID = activeStep?.assistantMessageID ?? nextEngineId('msg');
+          const assistantMessageID = activeStep?.assistantMessageID
+            ?? assistantMessageIDByCallID.get(event.toolCallId)
+            ?? lastAssistantMessageID
+            ?? nextEngineId('msg');
           const metadata = extractToolMetadata(event.partialResult) ?? {};
           this.emit('session.tool.progress', {
             sessionID: options.sessionID,
             assistantMessageID,
             id: event.toolCallId,
             metadata,
-          }, { directory: options.directory });
+          }, { directory: options.directory, durableSessionID: options.sessionID });
           break;
         }
 
         case 'tool_execution_end': {
-          const assistantMessageID = activeStep?.assistantMessageID ?? nextEngineId('msg');
+          const assistantMessageID = activeStep?.assistantMessageID
+            ?? assistantMessageIDByCallID.get(event.toolCallId)
+            ?? lastAssistantMessageID
+            ?? nextEngineId('msg');
+          assistantMessageIDByCallID.delete(event.toolCallId);
           const content = extractToolResultContent(event.result);
           const metadata = extractToolMetadata(event.result);
           if (event.isError) {
@@ -501,6 +532,19 @@ export class PiEventHub {
             };
             if (metadata) data.metadata = metadata;
             this.emit('session.tool.success', data, { directory: options.directory, durableSessionID: options.sessionID });
+          }
+          const wireTool = mapPiToolNameToWire(event.toolName);
+          if (wireTool === 'edit' || wireTool === 'write' || wireTool === 'patch' || wireTool === 'shell') {
+            this.emit('filesystem.changed', { file: '' }, { directory: options.directory });
+          }
+          if (!event.isError && (wireTool === 'edit' || wireTool === 'write' || wireTool === 'patch') && touchedFiles.size > 0) {
+            const maybeToolSnap = options.onToolFilesTouched?.(assistantMessageID, Array.from(touchedFiles));
+            if (maybeToolSnap) {
+              const prev = pendingAssistantEnd;
+              pendingAssistantEnd = prev
+                ? prev.then(() => Promise.resolve(maybeToolSnap))
+                : Promise.resolve(maybeToolSnap);
+            }
           }
           break;
         }
@@ -556,6 +600,11 @@ export class PiEventHub {
           break;
 
         case 'agent_settled': {
+          if (pendingAssistantEnd) {
+            const pending = pendingAssistantEnd;
+            pendingAssistantEnd = null;
+            await pending;
+          }
           if (event.aborted) {
             this.emit('session.execution.interrupted', {
               sessionID: options.sessionID,

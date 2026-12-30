@@ -309,6 +309,7 @@ export const handleSessionHttpRequest = async (
     }
 
     if (req.method === 'POST' && subPath === 'background') {
+      runtime.deps.shellJobs?.backgroundSession(record.id);
       res.status(204).end();
       return true;
     }
@@ -349,7 +350,7 @@ export const handleSessionHttpRequest = async (
     }
 
     if (req.method === 'POST' && (subPath === 'revert/commit' || subPath === 'revert/conversation-only')) {
-      runtime.commitRevert(record);
+      await runtime.commitRevert(record, subPath === 'revert/commit');
       res.status(204).end();
       return true;
     }
@@ -423,6 +424,23 @@ export const handleSessionHttpRequest = async (
     }
 
     if (req.method === 'GET' && subPath === 'diff') {
+      const msgID = asNonEmptyString(req.query?.messageID);
+      if (msgID) {
+        const { diffGitTrees } = await import('./snapshots.js');
+        const messages = projectEntriesToWireMessages({
+          entries: runtime.readSessionEntries(record),
+          defaultAgent: record.agent,
+          blobStore: runtime.deps.blobStore,
+        });
+        const target = messages.find((m) => m.id === msgID);
+        const snap = target && isRecord(target.snapshot) ? target.snapshot : null;
+        if (snap && isString(snap.start) && isString(snap.end)) {
+          res.json({ location: sessionLoc, data: await diffGitTrees(record.directory, snap.start, snap.end) });
+          return true;
+        }
+        res.json({ location: sessionLoc, data: [] });
+        return true;
+      }
       res.json({ location: sessionLoc, data: await runtime.computeGitDiff(record.directory) });
       return true;
     }

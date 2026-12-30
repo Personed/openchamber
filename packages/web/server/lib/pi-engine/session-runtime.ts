@@ -13,31 +13,18 @@ import {
 import type { Api, ImageContent, Model } from '@earendil-works/pi-ai';
 import type { Request, Response } from '../shared/http-contracts.js';
 import type { JsonObject } from '../shared/json-values.js';
-import { asNonEmptyString } from '../shared/object-guards.js';
-import {
-  nextEngineId,
-  projectIdForDirectory,
-  toWireSessionCreatedEvent,
-  ZERO_TOKENS,
-  type PermissionRule,
-  type SessionRecord,
-  type SessionWireModelRef,
-} from './contracts.js';
+import { asNonEmptyString, isRecord } from '../shared/object-guards.js';
+import { nextEngineId, projectIdForDirectory, toJsonObject, toWireSessionCreatedEvent, ZERO_TOKENS, type PermissionRule, type SessionRecord, type SessionWireModelRef } from './contracts.js';
 import { piUsageToTokens, type PiEventHub } from './events.js';
 import type { PiModelsAndAuthRuntime } from './models-and-auth.js';
 import type { PiPermissionsAndForms } from './permissions-and-forms.js';
 import { PiBlobStore, projectEntriesToWireMessages } from './session-projection.js';
 import { handleSessionHttpRequest } from './session-routes.js';
 import { buildShellEndedPayload } from './shell-events.js';
-import {
-  buildPromptPayload,
-  computeDirectoryGitDiff,
-  computeSessionStats,
-  formatProjectedTranscript,
-  listSessionProjects,
-  loadSessionIndex,
-  persistSessionIndex,
-} from './session-store.js';
+import type { ShellJobsRuntime } from './shell-jobs.js';
+import { captureGitTree, finalizeStepSnapshot, findRevertBranchTarget, restoreGitTree, snapshotsEnabled } from './snapshots.js';
+import { buildPromptPayload, computeDirectoryGitDiff, computeSessionStats, formatProjectedTranscript, listSessionProjects, loadSessionIndex, persistSessionIndex } from './session-store.js';
+import type { SubagentToolRunner } from './subagent-tool.js';
 import { createPiCompatTools } from './tool-compat.js';
 
 export interface InboxItem {
@@ -56,6 +43,7 @@ export interface LiveSessionEntry {
   sessionManager: SessionManager;
   unsubscribe: () => void;
   busy: boolean;
+  turnStartSnapshot?: string | undefined;
 }
 
 export interface SessionRuntimeDependencies {
@@ -65,14 +53,10 @@ export interface SessionRuntimeDependencies {
   models: PiModelsAndAuthRuntime;
   permissions: PiPermissionsAndForms;
   blobStore: PiBlobStore;
+  shellJobs?: ShellJobsRuntime | undefined;
+  subagentRunner?: SubagentToolRunner | undefined;
   inMemorySessions?: boolean | undefined;
-  onTurnFailed?: ((input: {
-    sessionID: string;
-    directory: string;
-    providerID: string;
-    modelID: string;
-    errorMessage: string;
-  }) => Promise<SessionWireModelRef | null>) | undefined;
+  onTurnFailed?: ((input: { sessionID: string; directory: string; providerID: string; modelID: string; errorMessage: string }) => Promise<SessionWireModelRef | null>) | undefined;
 }
 
 const normalizeThinkingVariant = (
@@ -232,7 +216,13 @@ export class PiSessionRuntime {
       resourceLoader: loader,
       sessionManager,
       settingsManager,
-      customTools: createPiCompatTools(record.directory),
+      customTools: createPiCompatTools({
+        cwd: record.directory,
+        sessionID: record.id,
+        directory: record.directory,
+        shellJobs: this.deps.shellJobs,
+        subagentRunner: this.deps.subagentRunner,
+      }),
     };
     if (model) createOpts.model = model;
 
@@ -250,6 +240,7 @@ export class PiSessionRuntime {
       directory: record.directory,
       getAgent: () => record.agent,
       getVariant: () => record.model?.variant,
+      getStartSnapshot: () => entry.turnStartSnapshot,
       onAssistantEnd: (assistantMsg, assistantMessageID) => {
         sessionManager.appendCustomEntry('openchamber-assistant-meta', { id: assistantMessageID });
         const usageTokens = piUsageToTokens(assistantMsg.usage);
@@ -280,8 +271,18 @@ export class PiSessionRuntime {
           { directory: record.directory },
         );
       },
+      onToolFilesTouched: (assistantMessageID, touchedFiles) => {
+        const startSnap = entry.turnStartSnapshot;
+        if (!startSnap) return;
+        return finalizeStepSnapshot({ directory: record.directory, startTree: startSnap, touchedFiles }).then((snap) => {
+          if (!snap) return;
+          sessionManager.appendCustomEntry('openchamber-assistant-meta', { id: assistantMessageID, snapshot: snap });
+          this.deps.events.emit('session.step.ended', { sessionID: record.id, assistantMessageID, finish: 'tool-calls', snapshot: snap.end, files: snap.files }, { directory: record.directory, durableSessionID: record.id });
+        });
+      },
       onRunSettled: async (outcome, errorMessage) => {
         entry.busy = false;
+        entry.turnStartSnapshot = undefined;
         record.outcome = outcome;
         delete record.time.busy;
         record.time.idle = Date.now();
@@ -332,11 +333,13 @@ export class PiSessionRuntime {
     if (next.type === 'compaction') {
       void live.session.compact();
     } else if (next.type === 'synthetic') {
+      const details: JsonObject = { id: next.id, ...next.payload };
       await live.session.sendCustomMessage(
         {
           customType: 'openchamber-synthetic',
           content: asNonEmptyString(next.payload.text) ?? '',
           display: true,
+          details,
         },
         { triggerTurn: true },
       );
@@ -346,13 +349,9 @@ export class PiSessionRuntime {
     }
   }
 
-  private async runSessionPrompt(
-    record: SessionRecord,
-    live: LiveSessionEntry,
-    text: string,
-    images?: ImageContent[],
-  ): Promise<void> {
+  private async runSessionPrompt(record: SessionRecord, live: LiveSessionEntry, text: string, images?: ImageContent[]): Promise<void> {
     try {
+      live.turnStartSnapshot = snapshotsEnabled(record.directory) ? (await captureGitTree(record.directory)) ?? undefined : undefined;
       await live.session.prompt(text, images && images.length > 0 ? { images } : undefined);
     } catch (error) {
       live.busy = false;
@@ -642,6 +641,7 @@ export class PiSessionRuntime {
     const synthPayload: JsonObject = { text };
     const desc = asNonEmptyString(body.description);
     if (desc) synthPayload.description = desc;
+    if (isRecord(body.metadata)) synthPayload.metadata = toJsonObject(body.metadata);
     const inboxItem: InboxItem = {
       id,
       sessionID: record.id,
@@ -661,10 +661,12 @@ export class PiSessionRuntime {
         item: { type: 'synthetic', payload: synthPayload, delivery },
       }, { directory: record.directory, durableSessionID: record.id });
     } else {
-      await live.session.sendCustomMessage(
-        { customType: 'openchamber-synthetic', content: text, display: true },
-        { triggerTurn: true },
-      );
+      const details: JsonObject = { id: inboxItem.id, ...synthPayload };
+      this.deps.events.emit('session.synthetic', { sessionID: record.id, ...synthPayload }, { directory: record.directory, durableSessionID: record.id });
+      const sendOpts = live.busy
+        ? { triggerTurn: false, deliverAs: 'steer' as const }
+        : { triggerTurn: body.resume !== false };
+      await live.session.sendCustomMessage({ customType: 'openchamber-synthetic', content: text, display: true, details }, sendOpts);
     }
     return inboxItem;
   }
@@ -736,25 +738,23 @@ export class PiSessionRuntime {
     });
   }
 
-  commitRevert(record: SessionRecord): void {
+  async commitRevert(record: SessionRecord, restoreFiles = true): Promise<void> {
     const revertTarget = record.revert?.messageID;
     if (!revertTarget) return;
     const live = this.live.get(record.id);
     const mgr = live?.sessionManager ?? this.openSessionManager(record);
     const branch = mgr.getBranch();
-    const targetIdx = branch.findIndex((e) => e.id === revertTarget);
-    if (targetIdx > 0) {
-      const parentEntry = branch[targetIdx - 1];
-      if (parentEntry) mgr.branch(parentEntry.id);
-    } else if (targetIdx === 0) {
-      mgr.resetLeaf();
+    const { targetIdx, startTree } = findRevertBranchTarget(branch, revertTarget);
+    if (restoreFiles && startTree) {
+      await restoreGitTree(record.directory, startTree);
+      this.deps.events.emit('filesystem.changed', { file: '' }, { directory: record.directory });
     }
+    const prevBranch = targetIdx > 0 ? branch[targetIdx - 1] : undefined;
+    if (prevBranch) mgr.branch(prevBranch.id);
+    else if (targetIdx === 0) mgr.resetLeaf();
     delete record.revert;
     this.persistIndex();
-    this.deps.events.emit('session.revert.committed', { sessionID: record.id, to: revertTarget }, {
-      directory: record.directory,
-      durableSessionID: record.id,
-    });
+    this.deps.events.emit('session.revert.committed', { sessionID: record.id, to: revertTarget }, { directory: record.directory, durableSessionID: record.id });
   }
 
   cancelInboxItem(record: SessionRecord, inboxID: string): boolean {

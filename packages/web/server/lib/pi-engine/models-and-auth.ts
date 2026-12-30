@@ -53,6 +53,12 @@ export interface OAuthAttemptState {
   promise: Promise<void>;
 }
 
+export interface ConfigProviderMeta {
+  package?: string;
+  settings?: JsonObject;
+  headers?: JsonObject;
+}
+
 const THINKING_VARIANTS = new Set<ModelThinkingLevel>([
   'minimal',
   'low',
@@ -121,6 +127,7 @@ export class PiModelsAndAuthRuntime {
   private readonly events: PiEventHub;
   private readonly runtimeApiKeys = new Map<string, string>();
   private readonly oauthAttempts = new Map<string, OAuthAttemptState>();
+  private readonly configProviderMeta = new Map<string, { package?: string; settings?: JsonObject; headers?: JsonObject }>();
   private configuredDefaultModel: { providerID: string; id: string } | null = null;
 
   private constructor(
@@ -285,9 +292,11 @@ export class PiModelsAndAuthRuntime {
 
       try {
         this.modelRuntime.registerProvider(providerId, inputConfig);
-        if (apiKey) {
-          this.runtimeApiKeys.set(providerId, apiKey);
-        }
+        const meta: ConfigProviderMeta = {};
+        if (npmPkg) meta.package = npmPkg;
+        if (Object.keys(opts).length > 0) meta.settings = toJsonObject(opts);
+        if (isRecord(rawConfig.headers)) meta.headers = toJsonObject(rawConfig.headers);
+        this.configProviderMeta.set(providerId, meta);
       } catch (error) {
         console.warn(`[pi-engine] Failed to register custom provider ${providerId}:`, error);
       }
@@ -318,14 +327,18 @@ export class PiModelsAndAuthRuntime {
 
   toWireProvider(provider: Provider, configured: Set<string>): JsonObject {
     const isConfigured = configured.has(provider.id);
-    return {
+    const meta = this.configProviderMeta.get(provider.id);
+    const wire: JsonObject = {
       id: provider.id,
       canonical: provider.id,
       integrationID: provider.id,
       name: provider.name || provider.id,
       activation: isConfigured ? 'enabled' : 'auto',
-      package: '@earendil-works/pi-ai',
+      package: meta?.package ?? '@earendil-works/pi-ai',
     };
+    if (meta?.settings) wire.settings = meta.settings;
+    if (meta?.headers) wire.headers = meta.headers;
+    return wire;
   }
 
   toWireModel(
@@ -413,6 +426,13 @@ export class PiModelsAndAuthRuntime {
         id: 'oauth',
         type: 'oauth',
         label: provider.auth.oauth.loginLabel || provider.auth.oauth.name || 'OAuth',
+      });
+    }
+    if (methods.length === 0) {
+      methods.push({
+        id: 'api',
+        type: 'key',
+        label: 'API Key',
       });
     }
 

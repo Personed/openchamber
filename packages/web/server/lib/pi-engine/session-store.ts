@@ -261,12 +261,23 @@ export const buildPromptPayload = (
   if (Array.isArray(body.files)) {
     for (const file of body.files) {
       if (!isRecord(file)) continue;
-      const mime = asNonEmptyString(file.mime) ?? 'application/octet-stream';
-      const data = asNonEmptyString(file.data);
-      const name = asNonEmptyString(file.name);
-      const source = isRecord(file.source) ? toJsonObject(file.source) : { type: 'inline' };
+      let mime = asNonEmptyString(file.mime) ?? 'application/octet-stream';
+      let data = asNonEmptyString(file.data);
+      const name = asNonEmptyString(file.name) ?? asNonEmptyString(file.filename);
+      const uri = asNonEmptyString(file.uri) ?? asNonEmptyString(file.url);
+      let source: JsonObject = isRecord(file.source) ? toJsonObject(file.source) : { type: 'inline' };
+      if (uri) {
+        const dataMatch = uri.match(/^data:([^;,]+)?(?:;charset=[^;,]+)?;base64,(.*)$/s);
+        if (dataMatch) {
+          if (dataMatch[1]) mime = dataMatch[1];
+          data = dataMatch[2] ?? '';
+          source = { type: 'inline' };
+        } else if (!isRecord(file.source)) {
+          source = { type: 'uri', uri };
+        }
+      }
       const normalizedFile: JsonObject = { mime, source };
-      if (data) normalizedFile.data = data;
+      if (data !== null) normalizedFile.data = data;
       if (name) normalizedFile.name = name;
       normalizedFiles.push(normalizedFile);
 

@@ -462,7 +462,7 @@ const themeRuntime = createThemeRuntime({
 
 let agentToolRuntime: ReturnType<typeof createAgentToolRuntime> | null = null;
 let limitFailoverRuntime: ReturnType<typeof createLimitFailover> | null = null;
-let managedConfigRuntime: ReturnType<typeof createManagedConfigRuntime> | null = null;
+let managedConfigRuntime: ReturnType<typeof createManagedConfigRuntime> | null = null, managedSkillsDir: string | null = null;
 let stopEnterprisePolicyWatch = () => {};
 
 const resolveNotificationTemplate: typeof notificationTemplateRuntime.resolveNotificationTemplate = (...args) => notificationTemplateRuntime.resolveNotificationTemplate(...args);
@@ -1770,7 +1770,7 @@ const piEngineBridge = createPiWebBridge({
     activeBinary: lastOpenCodeLaunchDiagnostics?.sourceBinary || lastOpenCodeLaunchDiagnostics?.binary || resolvedOpencodeBinary,
     isBundledBinary: isBundledOpenCodePath, pinnedByPolicy: Boolean(readEnterprisePolicy().opencodeBinary),
   }),
-  fallbackTriggerHealthCheck: () => openCodeLifecycleRuntime.triggerHealthCheck(),
+  fallbackTriggerHealthCheck: () => openCodeLifecycleRuntime.triggerHealthCheck(), prepareManagedConfig: async () => { await managedConfigRuntime?.refreshManagedConfigFile(); return managedSkillsDir ? [managedSkillsDir] : []; },
 });
 
 const getOpenCodeCompatibility = () => piEngineBridge.getCompatibility();
@@ -2171,7 +2171,7 @@ async function main(options: WebUiServerOptions = {}) {
   const instanceDir = await prepareInstanceDir({
     fsPromises, path, dataDir: OPENCHAMBER_DATA_DIR, instanceId: managedInstanceId,
     getProtectedIds: () => protectedManagedInstanceIds(OPENCHAMBER_DATA_DIR),
-  });
+  }); managedSkillsDir = path.join(instanceDir, 'skills');
   agentToolRuntime = createAgentToolRuntime({
     crypto,
     fsPromises,

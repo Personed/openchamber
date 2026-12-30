@@ -68,6 +68,7 @@ export const handleModelsAndAuthHttpRequest = async (
   }
 
   if (req.method === 'GET' && pathname === '/api/integration') {
+    await runtime.syncConfigProviders(directory);
     const integrations = await Promise.all(
       runtime.modelRuntime.getProviders().map((p) => runtime.toWireIntegration(p)),
     );
@@ -77,6 +78,7 @@ export const handleModelsAndAuthHttpRequest = async (
 
   const integrationMatch = pathname.match(/^\/api\/integration\/([^/]+)$/);
   if (req.method === 'GET' && integrationMatch) {
+    await runtime.syncConfigProviders(directory);
     const integrationID = decodeURIComponent(integrationMatch[1] ?? '');
     const provider = runtime.modelRuntime.getProvider(integrationID);
     if (!provider) {

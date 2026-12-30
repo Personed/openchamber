@@ -392,10 +392,15 @@ export class PiPermissionsAndForms {
               directory,
               callID: toolCallId,
             });
-            const text = isString(result) ? result : JSON.stringify(result);
+            const text = isString(result)
+              ? result
+              : (isRecord(result) && isString(result.output) ? result.output : JSON.stringify(result));
+            const details = isRecord(result)
+              ? (isRecord(result.metadata) ? toJsonObject(result.metadata) : toJsonObject(result))
+              : { result };
             return {
               content: [{ type: 'text', text }],
-              details: isRecord(result) ? toJsonObject(result) : { result },
+              details,
             };
           },
         );

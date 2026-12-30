@@ -12,6 +12,14 @@ In-process agent runtime backed by `@earendil-works/pi-coding-agent`, `@earendil
 - `permissions-and-forms.ts` — `PiPermissionsAndForms` providing a Pi `ExtensionFactory` that enforces saved and session permission rules on `tool_call`, exposes an interactive `question` tool bridged to `/api/session/:id/form`, and registers custom OpenChamber server tools.
 - `session-runtime.ts` — `PiSessionRuntime` managing persistent `.jsonl` Pi transcripts, session lifecycle (`create`, `fork`, `move`, `revert`, `compact`, `interrupt`, `shell`, `prompt`, `inbox`), git diffs, and failure failover hooks.
 - `resources.ts` — workspace endpoints (`/api/agent*`, `/api/skill*`, `/api/command`, `/api/config*`, `/api/mcp*`, `/api/fs/*`, `/api/vcs*`, `/api/shell*`, `/api/location*`, `/api/project*`).
+- `markdown-resources.ts` — markdown frontmatter parsing and resource file collection for agents, commands, and skills.
+- `mcp-probe.ts` — MCP server config collection and stdio/HTTP probing for `/api/mcp` and `/api/experimental/mcp/:name/(connect|disconnect)`.
+- `file-watch.ts` — `PiFileWatchRuntime` handling `/api/experimental/file/(watch|unwatch)` and emitting `filesystem.changed` events.
+- `shell-jobs.ts` — `ShellJobsRuntime` managing foreground/background shell jobs, `/api/shell*`, and `/api/experimental/job*`.
+- `snapshots.ts` — git-tree snapshot capture, diffing, and file restoration for turn diffs and `commitRevert`.
+- `execute-tool.ts` — `runExecuteScript` implementing the `execute` code-mode tool with `tools.*` and `tools.opencode.worktree_list`.
+- `patch-tool.ts` — `patch` tool applying unified/context patches inside the session workspace.
+- `subagent-tool.ts` — `subagent` tool spawning child Pi sessions and streaming progress.
 - `server.ts` — `startPiEngineServer` composing the Express router on `127.0.0.1:0`.
 
 ## OpenCode 2 wire compatibility

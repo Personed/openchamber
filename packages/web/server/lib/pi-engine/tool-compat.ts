@@ -4,7 +4,11 @@ import {
   createFindToolDefinition,
   type CreateAgentSessionOptions,
 } from '@earendil-works/pi-coding-agent';
-import { isRecord, isString } from '../shared/object-guards.js';
+import type { JsonObject } from '../shared/json-values.js';
+import { isBoolean, isRecord, isString } from '../shared/object-guards.js';
+import { createPatchToolDefinition } from './patch-tool.js';
+import type { ShellJobsRuntime } from './shell-jobs.js';
+import { createSubagentToolDefinition, type SubagentToolRunner } from './subagent-tool.js';
 
 type CustomToolEntry = NonNullable<CreateAgentSessionOptions['customTools']>[number];
 
@@ -53,6 +57,58 @@ const buildCompatEditTool = (cwd: string): CustomToolEntry => {
   };
 };
 
+const shellParameters = {
+  type: 'object',
+  properties: {
+    command: { type: 'string', description: 'Shell command to execute' },
+    background: { type: 'boolean', description: 'Run command in background' },
+  },
+  required: ['command'],
+};
+
+const buildCompatShellTool = (
+  cwd: string,
+  sessionID: string,
+  directory: string,
+  shellJobs: ShellJobsRuntime,
+): CustomToolEntry => ({
+  name: 'shell',
+  label: 'Shell',
+  description: 'Execute a shell command in the workspace.',
+  /* SAFETY: Type.Object produces a TypeBox schema compatible with CustomToolEntry parameters. */
+  parameters: shellParameters as never,
+  execute: async (toolCallId, params, signal, onUpdate) => {
+    const raw = isRecord(params) ? params : {};
+    const command = isString(raw.command) ? raw.command : '';
+    const background = isBoolean(raw.background) ? raw.background : false;
+    const outcome = await shellJobs.runToolShell({
+      command,
+      cwd,
+      directory,
+      sessionID,
+      callID: toolCallId,
+      background,
+      signal,
+      onStart: (shellID) => {
+        onUpdate?.({
+          content: [{ type: 'text', text: '' }],
+          details: { shellID },
+        });
+      },
+    });
+    const details: JsonObject = {
+      shellID: outcome.shellID,
+      background: outcome.backgrounded,
+    };
+    if (outcome.backgrounded) details.status = 'running';
+    if (outcome.exitCode !== null) details.exit = outcome.exitCode;
+    return {
+      content: [{ type: 'text', text: outcome.backgrounded ? 'Running in background.' : outcome.output }],
+      details,
+    };
+  },
+});
+
 const aliasHeadlessTool = (
   name: string,
   base: ReturnType<typeof createBashToolDefinition> | ReturnType<typeof createFindToolDefinition>,
@@ -66,8 +122,28 @@ const aliasHeadlessTool = (
     base.execute(toolCallId, params as never, signal, onUpdate, ctx),
 });
 
-export const createPiCompatTools = (cwd: string): NonNullable<CreateAgentSessionOptions['customTools']> => [
-  buildCompatEditTool(cwd),
-  aliasHeadlessTool('shell', createBashToolDefinition(cwd)),
-  aliasHeadlessTool('glob', createFindToolDefinition(cwd)),
-];
+export interface PiCompatToolsOptions {
+  cwd: string;
+  sessionID?: string | undefined;
+  directory?: string | undefined;
+  shellJobs?: ShellJobsRuntime | undefined;
+  subagentRunner?: SubagentToolRunner | undefined;
+}
+
+export const createPiCompatTools = (
+  input: string | PiCompatToolsOptions,
+): NonNullable<CreateAgentSessionOptions['customTools']> => {
+  const opts: PiCompatToolsOptions = isString(input) ? { cwd: input } : input;
+  const tools: NonNullable<CreateAgentSessionOptions['customTools']> = [
+    buildCompatEditTool(opts.cwd),
+    opts.shellJobs && opts.sessionID
+      ? buildCompatShellTool(opts.cwd, opts.sessionID, opts.directory ?? opts.cwd, opts.shellJobs)
+      : aliasHeadlessTool('shell', createBashToolDefinition(opts.cwd)),
+    aliasHeadlessTool('glob', createFindToolDefinition(opts.cwd)),
+    createPatchToolDefinition(opts.cwd),
+  ];
+  if (opts.subagentRunner && opts.sessionID) {
+    tools.push(createSubagentToolDefinition(opts.sessionID, opts.directory ?? opts.cwd, opts.subagentRunner));
+  }
+  return tools;
+};
