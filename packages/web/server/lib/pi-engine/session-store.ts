@@ -283,9 +283,7 @@ export const buildPromptPayload = (
     }
   }
 
-  const promptText = rawText.length > 0
-    ? rawText
-    : (fileContextChunks.length > 0 ? fileContextChunks.join('\n\n') : '');
+  const promptText = [rawText, ...fileContextChunks].filter((part) => part.length > 0).join('\n\n');
   const userPayload: JsonObject = { text: rawText };
   if (normalizedFiles.length > 0) userPayload.files = normalizedFiles;
   if (Array.isArray(body.agents) && body.agents.length > 0) userPayload.agents = body.agents;

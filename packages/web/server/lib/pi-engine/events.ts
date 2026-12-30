@@ -113,6 +113,8 @@ export class PiEventHub {
     };
   }
 
+  private readonly compactionIds = new Map<string, string>();
+
   emit(
     type: string,
     data: JsonObject,
@@ -513,28 +515,36 @@ export class PiEventHub {
           }, { directory: options.directory, durableSessionID: options.sessionID });
           break;
 
-        case 'compaction_start':
+        case 'compaction_start': {
+          const eventID = nextEngineId('evt');
+          this.compactionIds.set(options.sessionID, eventID);
           this.emit('session.compaction.started', {
             sessionID: options.sessionID,
             reason: event.reason === 'manual' ? 'manual' : 'auto',
-          }, { directory: options.directory, durableSessionID: options.sessionID });
+          }, { directory: options.directory, durableSessionID: options.sessionID, id: eventID });
           break;
+        }
 
-        case 'compaction_end':
+        case 'compaction_end': {
+          const eventID = this.compactionIds.get(options.sessionID) ?? nextEngineId('evt');
+          this.compactionIds.delete(options.sessionID);
+          const scope = { directory: options.directory, durableSessionID: options.sessionID, id: eventID };
+          const reason = event.reason === 'manual' ? 'manual' : 'auto';
           if (!event.aborted && event.result) {
             this.emit('session.compaction.ended', {
               sessionID: options.sessionID,
-              reason: event.reason === 'manual' ? 'manual' : 'auto',
+              reason,
               text: event.result.summary ?? '',
-            }, { directory: options.directory, durableSessionID: options.sessionID });
-          } else if (event.errorMessage) {
+            }, scope);
+          } else {
             this.emit('session.compaction.failed', {
               sessionID: options.sessionID,
-              reason: event.reason === 'manual' ? 'manual' : 'auto',
-              error: { type: 'CompactionError', message: event.errorMessage },
-            }, { directory: options.directory, durableSessionID: options.sessionID });
+              reason,
+              error: { type: 'CompactionError', message: event.errorMessage ?? 'Compaction was aborted' },
+            }, scope);
           }
           break;
+        }
 
         case 'session_info_changed':
           if (event.name !== undefined) {

@@ -13,3 +13,11 @@ In-process agent runtime backed by `@earendil-works/pi-coding-agent`, `@earendil
 - `session-runtime.ts` — `PiSessionRuntime` managing persistent `.jsonl` Pi transcripts, session lifecycle (`create`, `fork`, `move`, `revert`, `compact`, `interrupt`, `shell`, `prompt`, `inbox`), git diffs, and failure failover hooks.
 - `resources.ts` — workspace endpoints (`/api/agent*`, `/api/skill*`, `/api/command`, `/api/config*`, `/api/mcp*`, `/api/fs/*`, `/api/vcs*`, `/api/shell*`, `/api/location*`, `/api/project*`).
 - `server.ts` — `startPiEngineServer` composing the Express router on `127.0.0.1:0`.
+
+## OpenCode 2 wire compatibility
+
+- `/api/info` reports `version: 2.6.6` (`PI_COMPAT_OPENCODE_VERSION`) so the UI enables its OpenCode 2 paths; the real Pi version is in `piVersion`.
+- Prompts are sent to the model as typed. Session instructions reach the system prompt through the `before_agent_start` extension hook, and the session id reaches the provider as `x-opencode-session-id` through `before_provider_headers`. Text attachments are appended to the prompt text.
+- Every prompt emits `session.inbox.enqueued`, and `session.inbox.delivered` when it starts or steers. The user bubble comes from the delivered event. User and assistant metadata are persisted as `openchamber-user-meta` and `openchamber-assistant-meta` entries and replayed by the projection.
+- Compaction start, end and failure share one event id so the UI shows a single compaction message.
+- Permission rules from `permission` in the config layers and `OPENCODE_CONFIG_CONTENT` are applied before session and saved rules.
