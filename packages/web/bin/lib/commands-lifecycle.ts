@@ -374,8 +374,9 @@ async function restartCommand(this: RestartContext, options: RestartOptions, ser
           suppressQuietOutput: true,
         });
 
+        if (stopped === false) throw new Error(`Could not stop OpenChamber on port ${instance.port}.`);
+
         if (isForeground) {
-          if (!stopped) throw new Error(`Could not stop OpenChamber on port ${instance.port}.`);
           restarted.push({ fromPort: instance.port, toPort: restartPort, launchMode, ok: true });
           restartSpin?.stop(`Stopped foreground instance on port ${instance.port} (process manager will restart)`);
           if (showOutput && !restartSpin) {
