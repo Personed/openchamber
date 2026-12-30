@@ -504,7 +504,12 @@ export const handleSessionHttpRequest = async (
       const key = decodeURIComponent(instEntryMatch[1] ?? '');
       if (req.method === 'PUT') {
         const body = isRecord(req.body) ? req.body : {};
-        runtime.putInstruction(sessionID, key, asNonEmptyString(body.content) ?? '');
+        const value = asNonEmptyString(body.value) ?? asNonEmptyString(body.content);
+        if (value) {
+          runtime.putInstruction(sessionID, key, value);
+        } else {
+          runtime.deleteInstruction(sessionID, key);
+        }
         res.status(204).end();
         return true;
       }

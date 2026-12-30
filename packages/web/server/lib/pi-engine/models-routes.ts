@@ -18,6 +18,7 @@ export const handleModelsAndAuthHttpRequest = async (
   const location = { directory: buildLocationInfo(directory).directory };
 
   if (req.method === 'GET' && pathname === '/api/provider') {
+    await runtime.syncConfigProviders(directory);
     const configured = await runtime.getConfiguredProviderSet();
     const providers = runtime.modelRuntime.getProviders().map((p) => runtime.toWireProvider(p, configured));
     res.json({ location, data: providers });
@@ -26,6 +27,7 @@ export const handleModelsAndAuthHttpRequest = async (
 
   const providerMatch = pathname.match(/^\/api\/provider\/([^/]+)$/);
   if (req.method === 'GET' && providerMatch) {
+    await runtime.syncConfigProviders(directory);
     const providerID = decodeURIComponent(providerMatch[1] ?? '');
     const provider = runtime.modelRuntime.getProvider(providerID);
     if (!provider) {
@@ -38,6 +40,7 @@ export const handleModelsAndAuthHttpRequest = async (
   }
 
   if (req.method === 'GET' && pathname === '/api/model') {
+    await runtime.syncConfigProviders(directory);
     const configured = await runtime.getConfiguredProviderSet();
     const explicitOpenCode = await runtime.hasExplicitOpenCodeKey();
     const rawTypes = req.query?.types;
@@ -53,6 +56,7 @@ export const handleModelsAndAuthHttpRequest = async (
   }
 
   if (req.method === 'GET' && pathname === '/api/model/default') {
+    await runtime.syncConfigProviders(directory);
     const configured = await runtime.getConfiguredProviderSet();
     const explicitOpenCode = await runtime.hasExplicitOpenCodeKey();
     const chosen = await runtime.pickDefaultModel(explicitOpenCode, configured);

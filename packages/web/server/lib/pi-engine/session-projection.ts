@@ -273,6 +273,7 @@ export const projectEntriesToWireMessages = (options: ProjectMessagesOptions): J
   let currentAgent = options.defaultAgent;
   let currentVariant = options.defaultModel?.variant;
   let seenCompactionTimestamp = -1;
+  let pendingUserMeta: JsonObject | null = null;
 
   for (let entryIndex = 0; entryIndex < options.entries.length; entryIndex += 1) {
     const entry = options.entries[entryIndex];
@@ -320,6 +321,27 @@ export const projectEntriesToWireMessages = (options: ProjectMessagesOptions): J
       continue;
     }
 
+    if (entry.type === 'custom' && entry.customType === 'openchamber-user-meta' && isRecord(entry.data)) {
+      pendingUserMeta = toJsonObject(entry.data);
+      continue;
+    }
+
+    if (entry.type === 'custom' && entry.customType === 'openchamber-assistant-meta' && isRecord(entry.data)) {
+      for (let idx = result.length - 1; idx >= 0; idx -= 1) {
+        const candidate = result[idx];
+        if (candidate && candidate.type === 'assistant') {
+          if (isString(entry.data.id) && entry.data.id) {
+            candidate.id = entry.data.id;
+          }
+          if (isRecord(entry.data.snapshot)) {
+            candidate.snapshot = toJsonObject(entry.data.snapshot);
+          }
+          break;
+        }
+      }
+      continue;
+    }
+
     if (entry.type === 'custom_message') {
       const text = extractCustomText(entry.content);
       if (entry.customType === 'openchamber-system') {
@@ -352,14 +374,30 @@ export const projectEntriesToWireMessages = (options: ProjectMessagesOptions): J
 
     if (msg.role === 'user') {
       const extracted = extractUserTextAndFiles(msg.content);
+      const meta = pendingUserMeta;
+      pendingUserMeta = null;
+      const metaPayload = meta && isRecord(meta.payload) ? meta.payload : null;
+      const userId = meta && isString(meta.id) && meta.id ? meta.id : wireId;
+      const userText = metaPayload && isString(metaPayload.text) ? metaPayload.text : extracted.text;
       const userWire: JsonObject = {
-        id: wireId,
+        id: userId,
         type: 'user',
         time: { created: msg.timestamp || created },
-        text: extracted.text,
+        text: userText,
       };
-      if (extracted.files.length > 0) {
+      if (metaPayload && Array.isArray(metaPayload.files) && metaPayload.files.length > 0) {
+        userWire.files = metaPayload.files;
+      } else if (extracted.files.length > 0) {
         userWire.files = extracted.files;
+      }
+      if (metaPayload && Array.isArray(metaPayload.agents) && metaPayload.agents.length > 0) {
+        userWire.agents = metaPayload.agents;
+      }
+      if (metaPayload && Array.isArray(metaPayload.skills) && metaPayload.skills.length > 0) {
+        userWire.skills = metaPayload.skills;
+      }
+      if (metaPayload && isRecord(metaPayload.metadata)) {
+        userWire.metadata = toJsonObject(metaPayload.metadata);
       }
       result.push(userWire);
       continue;

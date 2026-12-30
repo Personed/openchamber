@@ -250,35 +250,32 @@ export const computeSessionStats = (
 };
 
 export const buildPromptPayload = (
-  extraInstructions: Map<string, string> | undefined,
+  _extraInstructions: Map<string, string> | undefined,
   body: JsonObject,
 ): PromptPayloadResult => {
-  const rawText = asNonEmptyString(body.text) ?? '';
+  const rawText = isString(body.text) ? body.text : '';
   const images: ImageContent[] = [];
-  const contextChunks: string[] = [];
+  const fileContextChunks: string[] = [];
+  const normalizedFiles: JsonObject[] = [];
 
-  if (extraInstructions && extraInstructions.size > 0) {
-    contextChunks.push(Array.from(extraInstructions.values()).join('\n\n'));
-  }
-  if (Array.isArray(body.skills)) {
-    for (const skill of body.skills) {
-      if (!isRecord(skill)) continue;
-      const skillText = asNonEmptyString(skill.text);
-      if (skillText) contextChunks.push(skillText);
-    }
-  }
   if (Array.isArray(body.files)) {
     for (const file of body.files) {
       if (!isRecord(file)) continue;
-      const mime = asNonEmptyString(file.mime) ?? '';
+      const mime = asNonEmptyString(file.mime) ?? 'application/octet-stream';
       const data = asNonEmptyString(file.data);
+      const name = asNonEmptyString(file.name);
+      const source = isRecord(file.source) ? toJsonObject(file.source) : { type: 'inline' };
+      const normalizedFile: JsonObject = { mime, source };
+      if (data) normalizedFile.data = data;
+      if (name) normalizedFile.name = name;
+      normalizedFiles.push(normalizedFile);
+
       if (data && mime.startsWith('image/')) {
         images.push({ type: 'image', data, mimeType: mime });
       } else if (data && mime.startsWith('text/')) {
         try {
           const decoded = Buffer.from(data, 'base64').toString('utf8');
-          const label = asNonEmptyString(file.name) ?? 'file';
-          contextChunks.push(`<file name="${label}">\n${decoded}\n</file>`);
+          fileContextChunks.push(`<file name="${name ?? 'file'}">\n${decoded}\n</file>`);
         } catch {
           continue;
         }
@@ -286,11 +283,13 @@ export const buildPromptPayload = (
     }
   }
 
-  const promptText = contextChunks.length > 0 ? `${contextChunks.join('\n\n')}\n\n${rawText}` : rawText;
+  const promptText = rawText.length > 0
+    ? rawText
+    : (fileContextChunks.length > 0 ? fileContextChunks.join('\n\n') : '');
   const userPayload: JsonObject = { text: rawText };
-  if (Array.isArray(body.files)) userPayload.files = body.files;
-  if (Array.isArray(body.agents)) userPayload.agents = body.agents;
-  if (Array.isArray(body.skills)) userPayload.skills = body.skills;
+  if (normalizedFiles.length > 0) userPayload.files = normalizedFiles;
+  if (Array.isArray(body.agents) && body.agents.length > 0) userPayload.agents = body.agents;
+  if (Array.isArray(body.skills) && body.skills.length > 0) userPayload.skills = body.skills;
   if (isRecord(body.metadata)) userPayload.metadata = toJsonObject(body.metadata);
   return { promptText, images, userPayload };
 };

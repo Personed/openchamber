@@ -17,17 +17,18 @@ import { asNonEmptyString } from '../shared/object-guards.js';
 import {
   nextEngineId,
   projectIdForDirectory,
+  toWireSessionCreatedEvent,
   ZERO_TOKENS,
   type PermissionRule,
   type SessionRecord,
   type SessionWireModelRef,
-  toWireSessionInfo,
 } from './contracts.js';
 import { piUsageToTokens, type PiEventHub } from './events.js';
 import type { PiModelsAndAuthRuntime } from './models-and-auth.js';
 import type { PiPermissionsAndForms } from './permissions-and-forms.js';
 import { PiBlobStore, projectEntriesToWireMessages } from './session-projection.js';
 import { handleSessionHttpRequest } from './session-routes.js';
+import { buildShellEndedPayload } from './shell-events.js';
 import {
   buildPromptPayload,
   computeDirectoryGitDiff,
@@ -196,6 +197,12 @@ export class PiSessionRuntime {
       record.id,
       record.directory,
       () => record.permissions ?? [],
+      () => {
+        const map = this.instructionsBySession.get(record.id);
+        if (!map || map.size === 0) return null;
+        const values = Array.from(map.values()).map((v) => v.trim()).filter(Boolean);
+        return values.length > 0 ? values.join('\n\n') : null;
+      },
     );
 
     const loader = new DefaultResourceLoader({
@@ -243,7 +250,8 @@ export class PiSessionRuntime {
       directory: record.directory,
       getAgent: () => record.agent,
       getVariant: () => record.model?.variant,
-      onAssistantEnd: (assistantMsg) => {
+      onAssistantEnd: (assistantMsg, assistantMessageID) => {
+        sessionManager.appendCustomEntry('openchamber-assistant-meta', { id: assistantMessageID });
         const usageTokens = piUsageToTokens(assistantMsg.usage);
         record.tokens = {
           input: record.tokens.input + usageTokens.input,
@@ -333,6 +341,7 @@ export class PiSessionRuntime {
         { triggerTurn: true },
       );
     } else {
+      live.sessionManager.appendCustomEntry('openchamber-user-meta', { id: next.id, payload: next.payload });
       void this.runSessionPrompt(record, live, next.promptText ?? '', next.images);
     }
   }
@@ -452,11 +461,10 @@ export class PiSessionRuntime {
 
     this.records.set(id, record);
     this.persistIndex();
-    this.deps.events.emit(
-      'session.created',
-      { info: toWireSessionInfo(record) },
-      { directory: record.directory, durableSessionID: id },
-    );
+    this.deps.events.emit('session.created', toWireSessionCreatedEvent(record), {
+      directory: record.directory,
+      durableSessionID: id,
+    });
     return record;
   }
 
@@ -469,40 +477,29 @@ export class PiSessionRuntime {
       archived?: boolean | undefined;
     },
   ): Promise<void> {
+    const scope = { directory: record.directory, durableSessionID: record.id };
     if (patch.title !== undefined) {
       record.title = patch.title;
-      this.deps.events.emit('session.renamed', { sessionID: record.id, title: record.title }, {
-        directory: record.directory,
-        durableSessionID: record.id,
-      });
+      this.deps.events.emit('session.renamed', { sessionID: record.id, title: record.title }, scope);
     }
     if (patch.metadata !== undefined) {
       record.metadata = patch.metadata;
-      this.deps.events.emit('session.metadata.updated', { sessionID: record.id, metadata: record.metadata }, {
-        directory: record.directory,
-        durableSessionID: record.id,
-      });
+      this.deps.events.emit('session.metadata.updated', { sessionID: record.id, metadata: record.metadata }, scope);
     }
     if (patch.permissions !== undefined) {
       record.permissions = patch.permissions;
       this.deps.events.emit('session.permissions', {
         sessionID: record.id,
         permissions: patch.permissions.map((p) => ({ ...p })),
-      }, { directory: record.directory, durableSessionID: record.id });
+      }, scope);
     }
     if (patch.archived !== undefined) {
       if (patch.archived) {
         record.time.archived = Date.now();
-        this.deps.events.emit('session.archived', { sessionID: record.id }, {
-          directory: record.directory,
-          durableSessionID: record.id,
-        });
+        this.deps.events.emit('session.archived', { sessionID: record.id }, scope);
       } else {
         delete record.time.archived;
-        this.deps.events.emit('session.unarchived', { sessionID: record.id }, {
-          directory: record.directory,
-          durableSessionID: record.id,
-        });
+        this.deps.events.emit('session.unarchived', { sessionID: record.id }, scope);
       }
     }
     record.time.updated = Date.now();
@@ -535,18 +532,25 @@ export class PiSessionRuntime {
     record.projectID = projectIdForDirectory(record.directory);
     record.time.updated = Date.now();
     this.persistIndex();
-    this.deps.events.emit('session.moved', { sessionID: record.id, directory: record.directory }, {
+    const movedData: JsonObject = {
+      sessionID: record.id,
+      location: { directory: record.directory },
+      projectID: record.projectID,
+    };
+    if (record.subpath) movedData.subpath = record.subpath;
+    this.deps.events.emit('session.moved', movedData, {
       directory: record.directory,
       durableSessionID: record.id,
     });
   }
 
   switchAgent(record: SessionRecord, agent: string): void {
+    const previous = record.agent;
     record.agent = agent;
     record.time.updated = Date.now();
     this.persistIndex();
     this.live.get(record.id)?.sessionManager.appendCustomEntry('openchamber-agent', { agent });
-    this.deps.events.emit('session.agent.selected', { sessionID: record.id, agent }, {
+    this.deps.events.emit('session.agent.selected', { sessionID: record.id, agent, previous }, {
       directory: record.directory,
       durableSessionID: record.id,
     });
@@ -579,7 +583,7 @@ export class PiSessionRuntime {
       }
     }
     this.persistIndex();
-    this.deps.events.emit('session.forked', { info: toWireSessionInfo(forked) }, {
+    this.deps.events.emit('session.forked', { sessionID: forked.id, parentID: record.id }, {
       directory: forked.directory,
       durableSessionID: forked.id,
     });
@@ -600,31 +604,32 @@ export class PiSessionRuntime {
       images,
       promptText,
     };
+    const scope = { directory: record.directory, durableSessionID: record.id };
+    const enqueuedData: JsonObject = {
+      sessionID: record.id,
+      inboxID: inboxItem.id,
+      item: { type: inboxItem.type, payload: inboxItem.payload, delivery: inboxItem.delivery },
+    };
 
     const live = await this.ensureLiveSession(record);
+    this.deps.events.emit('session.inbox.enqueued', enqueuedData, scope);
     if (live.busy) {
       if (delivery === 'steer') {
+        live.sessionManager.appendCustomEntry('openchamber-user-meta', { id: inboxItem.id, payload: inboxItem.payload });
+        this.deps.events.emit('session.inbox.delivered', { sessionID: record.id, inboxID: inboxItem.id }, scope);
         await live.session.steer(promptText, images.length > 0 ? images : undefined);
       } else {
         const list = this.inboxes.get(record.id) ?? [];
         list.push(inboxItem);
         this.inboxes.set(record.id, list);
-        this.deps.events.emit('session.inbox.enqueued', {
-          item: {
-            id: inboxItem.id,
-            sessionID: inboxItem.sessionID,
-            time: inboxItem.time,
-            type: inboxItem.type,
-            payload: inboxItem.payload,
-            delivery: inboxItem.delivery,
-          },
-        }, { directory: record.directory, durableSessionID: record.id });
       }
     } else {
       live.busy = true;
       record.time.busy = Date.now();
       record.time.updated = Date.now();
       this.persistIndex();
+      live.sessionManager.appendCustomEntry('openchamber-user-meta', { id: inboxItem.id, payload: inboxItem.payload });
+      this.deps.events.emit('session.inbox.delivered', { sessionID: record.id, inboxID: inboxItem.id }, scope);
       void this.runSessionPrompt(record, live, promptText, images);
     }
     return inboxItem;
@@ -650,6 +655,11 @@ export class PiSessionRuntime {
       const list = this.inboxes.get(record.id) ?? [];
       list.push(inboxItem);
       this.inboxes.set(record.id, list);
+      this.deps.events.emit('session.inbox.enqueued', {
+        sessionID: record.id,
+        inboxID: inboxItem.id,
+        item: { type: 'synthetic', payload: synthPayload, delivery },
+      }, { directory: record.directory, durableSessionID: record.id });
     } else {
       await live.session.sendCustomMessage(
         { customType: 'openchamber-synthetic', content: text, display: true },
@@ -662,18 +672,13 @@ export class PiSessionRuntime {
   async runSessionShell(record: SessionRecord, command: string, requestedId?: string): Promise<void> {
     const shellID = requestedId ?? nextEngineId('sh');
     const live = await this.ensureLiveSession(record);
+    const scope = { directory: record.directory, durableSessionID: record.id };
     this.deps.events.emit('session.shell.started', {
       sessionID: record.id,
-      shellID,
-      command,
-    }, { directory: record.directory, durableSessionID: record.id });
+      shell: { id: shellID, command, status: 'running' },
+    }, scope);
     void live.session.executeBash(command).then((result) => {
-      this.deps.events.emit('session.shell.ended', {
-        sessionID: record.id,
-        shellID,
-        status: result.cancelled ? 'killed' : 'exited',
-        exit: result.exitCode,
-      }, { directory: record.directory, durableSessionID: record.id });
+      this.deps.events.emit('session.shell.ended', buildShellEndedPayload(record.id, shellID, command, result), scope);
     });
   }
 
@@ -693,9 +698,9 @@ export class PiSessionRuntime {
   }
 
   markViewed(record: SessionRecord): void {
-    record.time.viewed = Date.now();
+    record.time.viewed = Math.max(Date.now(), record.time.idle ?? 0);
     this.persistIndex();
-    this.deps.events.emit('session.viewed', { sessionID: record.id, at: record.time.viewed }, {
+    this.deps.events.emit('session.viewed', { sessionID: record.id, idle: record.time.viewed }, {
       directory: record.directory,
       durableSessionID: record.id,
     });
@@ -710,16 +715,13 @@ export class PiSessionRuntime {
     if (record.model) projectOpts.defaultModel = record.model;
     const transcript = formatProjectedTranscript(projectEntriesToWireMessages(projectOpts));
     const combinedPrompt = transcript ? `${transcript}\n\n${prompt}` : prompt;
-    return this.deps.models.generateText({
-      prompt: combinedPrompt,
-      model: record.model ?? null,
-    });
+    return this.deps.models.generateText({ prompt: combinedPrompt, model: record.model ?? null });
   }
 
   stageRevert(record: SessionRecord, messageID: string): void {
     record.revert = { messageID, files: [] };
     this.persistIndex();
-    this.deps.events.emit('session.revert.staged', { sessionID: record.id, messageID }, {
+    this.deps.events.emit('session.revert.staged', { sessionID: record.id, revert: { messageID, files: [] } }, {
       directory: record.directory,
       durableSessionID: record.id,
     });
@@ -749,7 +751,7 @@ export class PiSessionRuntime {
     }
     delete record.revert;
     this.persistIndex();
-    this.deps.events.emit('session.revert.committed', { sessionID: record.id }, {
+    this.deps.events.emit('session.revert.committed', { sessionID: record.id, to: revertTarget }, {
       directory: record.directory,
       durableSessionID: record.id,
     });

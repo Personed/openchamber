@@ -4,6 +4,7 @@ import type { ExtensionAPI, ExtensionFactory } from '@earendil-works/pi-coding-a
 import type { Request, Response } from '../shared/http-contracts.js';
 import type { JsonObject } from '../shared/json-values.js';
 import { asNonEmptyString, isRecord, isString } from '../shared/object-guards.js';
+import { readConfigLayers } from '../opencode/config-files.js';
 import {
   buildLocationInfo,
   nextEngineId,
@@ -69,6 +70,9 @@ const extractToolResource = (toolName: string, input: JsonObject): string => {
   if (toolName === 'bash' || toolName === 'shell') {
     return asNonEmptyString(input.command) ?? '*';
   }
+  if (toolName === 'webfetch') {
+    return asNonEmptyString(input.url) ?? '*';
+  }
   const filePath = asNonEmptyString(input.path ?? input.filePath ?? input.file);
   if (filePath) return filePath;
   const pattern = asNonEmptyString(input.pattern);
@@ -87,6 +91,59 @@ const wildcardMatch = (pattern: string, value: string): boolean => {
     .replace(/__PI_GLOBSTAR__/g, '.*')
     .replace(/\?/g, '.');
   return new RegExp(`^${escaped}$`).test(value);
+};
+
+const resourceMatchesPattern = (pattern: string, resource: string, directory: string): boolean => {
+  if (wildcardMatch(pattern, resource)) return true;
+  if (!pattern.includes('/') && !pattern.includes('\\')) {
+    if (wildcardMatch(pattern, path.basename(resource))) return true;
+  }
+  const rel = path.relative(directory, resource);
+  if (rel && !rel.startsWith('..') && wildcardMatch(pattern, rel)) return true;
+  return false;
+};
+
+const extractConfigPermissionRules = <Raw>(rawPerm: Raw): PermissionRule[] => {
+  if (!isRecord(rawPerm)) return [];
+  const rules: PermissionRule[] = [];
+  for (const [action, spec] of Object.entries(rawPerm)) {
+    if (spec === 'allow' || spec === 'deny' || spec === 'ask') {
+      rules.push({ action, resource: '*', effect: spec });
+    } else if (isRecord(spec)) {
+      for (const [resource, effect] of Object.entries(spec)) {
+        if (effect === 'allow' || effect === 'deny' || effect === 'ask') {
+          rules.push({ action, resource, effect });
+        }
+      }
+    }
+  }
+  return rules;
+};
+
+const readConfiguredPermissionRules = (directory: string): PermissionRule[] => {
+  const rules: PermissionRule[] = [];
+  try {
+    const layers = readConfigLayers(directory);
+    if (isRecord(layers.mergedConfig)) {
+      rules.push(...extractConfigPermissionRules(layers.mergedConfig.permission));
+      rules.push(...extractConfigPermissionRules(layers.mergedConfig.permissions));
+    }
+  } catch {
+    void 0;
+  }
+  const envRaw = process.env.OPENCODE_CONFIG_CONTENT?.trim();
+  if (envRaw) {
+    try {
+      const parsed = JSON.parse(envRaw);
+      if (isRecord(parsed)) {
+        rules.push(...extractConfigPermissionRules(parsed.permission));
+        rules.push(...extractConfigPermissionRules(parsed.permissions));
+      }
+    } catch {
+      void 0;
+    }
+  }
+  return rules;
 };
 
 export class PiPermissionsAndForms {
@@ -148,14 +205,19 @@ export class PiPermissionsAndForms {
   ): 'allow' | 'deny' | 'ask' {
     const projectID = projectIdForDirectory(directory);
     let effect: 'allow' | 'deny' | 'ask' = 'allow';
+    for (const rule of readConfiguredPermissionRules(directory)) {
+      if (wildcardMatch(rule.action, action) && resourceMatchesPattern(rule.resource, resource, directory)) {
+        effect = rule.effect;
+      }
+    }
     for (const rule of sessionRules) {
-      if (wildcardMatch(rule.action, action) && wildcardMatch(rule.resource, resource)) {
+      if (wildcardMatch(rule.action, action) && resourceMatchesPattern(rule.resource, resource, directory)) {
         effect = rule.effect;
       }
     }
     for (const rule of this.savedRules.values()) {
       if (rule.projectID !== projectID) continue;
-      if (wildcardMatch(rule.action, action) && wildcardMatch(rule.resource, resource)) {
+      if (wildcardMatch(rule.action, action) && resourceMatchesPattern(rule.resource, resource, directory)) {
         effect = rule.effect;
       }
     }
@@ -166,8 +228,21 @@ export class PiPermissionsAndForms {
     sessionID: string,
     directory: string,
     getRules: () => ReadonlyArray<PermissionRule>,
+    getSystemInstructions?: () => string | null,
   ): ExtensionFactory {
     return (api: ExtensionAPI) => {
+      api.on('before_provider_headers', (event) => {
+        event.headers['x-opencode-session-id'] = sessionID;
+      });
+
+      if (getSystemInstructions) {
+        api.on('before_agent_start', (event) => {
+          const extra = getSystemInstructions();
+          if (!extra) return undefined;
+          return { systemPrompt: `${event.systemPrompt}\n\n${extra}` };
+        });
+      }
+
       api.on('tool_call', async (event) => {
         const inputObj = toJsonObject(event.input);
         const action = normalizeToolAction(event.toolName);
@@ -451,9 +526,10 @@ export class PiPermissionsAndForms {
     const form = this.forms.get(formID);
     if (!form || form.sessionID !== sessionID) return false;
     if (form.state.status === 'pending') {
-      form.state = { status: 'cancelled', message };
+      const cancelMsg = message ?? 'The user dismissed this question';
+      form.state = { status: 'cancelled', message: cancelMsg };
       this.events.emit('form.cancelled', { id: formID, sessionID }, { directory: form.directory });
-      form.reject?.(new Error(message ?? 'Form cancelled'));
+      form.reject?.(new Error(cancelMsg));
       form.resolve = undefined;
       form.reject = undefined;
     }
@@ -588,12 +664,13 @@ export class PiPermissionsAndForms {
       const sessionID = decodeURIComponent(sessionPermReplyMatch[1] ?? '');
       const requestID = decodeURIComponent(sessionPermReplyMatch[2] ?? '');
       const body = isRecord(req.body) ? req.body : {};
-      const decision = body.decision;
+      const decision = body.decision ?? body.reply;
       if (decision !== 'once' && decision !== 'always' && decision !== 'reject') {
         res.status(400).json({ error: 'decision must be once, always, or reject' });
         return true;
       }
-      const ok = this.replyPermission(sessionID, requestID, decision, asNonEmptyString(body.message) ?? undefined);
+      const note = asNonEmptyString(body.message) ?? asNonEmptyString(body.reason) ?? undefined;
+      const ok = this.replyPermission(sessionID, requestID, decision, note);
       if (!ok) {
         res.status(404).json({ error: 'Permission request not found' });
         return true;
@@ -603,7 +680,9 @@ export class PiPermissionsAndForms {
     }
 
     if (req.method === 'GET' && pathname === '/api/form') {
-      const items = Array.from(this.forms.values()).map((form) => this.toWireFormInfo(form));
+      const items = Array.from(this.forms.values())
+        .filter((form) => form.state.status === 'pending')
+        .map((form) => this.toWireFormInfo(form));
       res.json({ location, data: items });
       return true;
     }
@@ -613,7 +692,7 @@ export class PiPermissionsAndForms {
       const sessionID = decodeURIComponent(sessionFormListMatch[1] ?? '');
       if (req.method === 'GET') {
         const items = Array.from(this.forms.values())
-          .filter((form) => form.sessionID === sessionID)
+          .filter((form) => form.sessionID === sessionID && form.state.status === 'pending')
           .map((form) => this.toWireFormInfo(form));
         res.json({ location, data: items });
         return true;

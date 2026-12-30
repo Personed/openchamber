@@ -230,6 +230,34 @@ export const toWireSessionInfo = (record: SessionRecord): JsonObject => {
   return info;
 };
 
+export const PI_COMPAT_OPENCODE_VERSION = '2.6.6';
+
+export const toWireSessionCreatedEvent = (record: SessionRecord): JsonObject => {
+  const out: JsonObject = {
+    sessionID: record.id,
+    projectID: record.projectID,
+    location: { directory: record.directory },
+    title: record.title,
+    agent: record.agent,
+  };
+  if (record.parentID) out.parentID = record.parentID;
+  if (record.subpath) out.subpath = record.subpath;
+  if (record.model) {
+    const modelObj: JsonObject = { providerID: record.model.providerID, id: record.model.id };
+    if (record.model.variant !== undefined) modelObj.variant = record.model.variant;
+    out.model = modelObj;
+  }
+  if (record.metadata) out.metadata = record.metadata;
+  if (record.permissions) {
+    out.permissions = record.permissions.map((rule) => ({
+      action: rule.action,
+      resource: rule.resource,
+      effect: rule.effect,
+    }));
+  }
+  return out;
+};
+
 export interface PiEngineEvent {
   id: string;
   created: number;

@@ -513,10 +513,25 @@ export class PiEventHub {
           }, { directory: options.directory, durableSessionID: options.sessionID });
           break;
 
+        case 'compaction_start':
+          this.emit('session.compaction.started', {
+            sessionID: options.sessionID,
+            reason: event.reason === 'manual' ? 'manual' : 'auto',
+          }, { directory: options.directory, durableSessionID: options.sessionID });
+          break;
+
         case 'compaction_end':
           if (!event.aborted && event.result) {
-            this.emit('session.compacted', {
+            this.emit('session.compaction.ended', {
               sessionID: options.sessionID,
+              reason: event.reason === 'manual' ? 'manual' : 'auto',
+              text: event.result.summary ?? '',
+            }, { directory: options.directory, durableSessionID: options.sessionID });
+          } else if (event.errorMessage) {
+            this.emit('session.compaction.failed', {
+              sessionID: options.sessionID,
+              reason: event.reason === 'manual' ? 'manual' : 'auto',
+              error: { type: 'CompactionError', message: event.errorMessage },
             }, { directory: options.directory, durableSessionID: options.sessionID });
           }
           break;

@@ -13,6 +13,7 @@ import {
   buildLocationInfo,
   nextEngineId,
   PI_CODING_AGENT_VERSION,
+  PI_COMPAT_OPENCODE_VERSION,
   resolveDirectoryFromRequest,
   toJsonObject,
 } from './contracts.js';
@@ -120,12 +121,12 @@ export class PiResourcesHandler {
       mode: 'primary' | 'subagent' | 'all';
       hidden: boolean;
     }> = [
-      { id: 'build', name: 'build', description: 'Default coding agent with full workspace tools', mode: 'primary', hidden: false },
-      { id: 'plan', name: 'plan', description: 'Read-only planning and analysis agent', mode: 'primary', hidden: false },
-      { id: 'general', name: 'general', description: 'General-purpose subagent', mode: 'subagent', hidden: false },
-      { id: 'explore', name: 'explore', description: 'Fast codebase exploration subagent', mode: 'subagent', hidden: false },
-      { id: 'title', name: 'title', description: 'Generates concise session titles', mode: 'subagent', hidden: true },
-      { id: 'compaction', name: 'compaction', description: 'Summarizes conversation history', mode: 'subagent', hidden: true },
+      { id: 'build', name: 'Build', description: 'Default coding agent with full workspace tools', mode: 'primary', hidden: false },
+      { id: 'plan', name: 'Plan', description: 'Read-only planning and analysis agent', mode: 'primary', hidden: false },
+      { id: 'general', name: 'General', description: 'General-purpose subagent', mode: 'subagent', hidden: false },
+      { id: 'explore', name: 'Explore', description: 'Fast codebase exploration subagent', mode: 'subagent', hidden: false },
+      { id: 'title', name: 'Title', description: 'Generates concise session titles', mode: 'subagent', hidden: true },
+      { id: 'compaction', name: 'Compaction', description: 'Summarizes conversation history', mode: 'subagent', hidden: true },
     ];
 
     for (const d of defaults) {
@@ -230,6 +231,10 @@ export class PiResourcesHandler {
 
   private listCommands(directory: string): JsonObject[] {
     const byName = new Map<string, JsonObject>();
+    byName.set('init', {
+      name: 'init',
+      description: 'Analyze the repository and create or update AGENTS.md',
+    });
     for (const dir of [
       COMMAND_DIR,
       path.join(directory, '.opencode', 'commands'),
@@ -261,6 +266,21 @@ export class PiResourcesHandler {
     pushLayer(layers.paths.userOverridePath, layers.userOverrideConfig);
     pushLayer(layers.paths.projectPath, layers.projectConfig);
     pushLayer(layers.paths.customPath, layers.customConfig);
+    const envRaw = process.env.OPENCODE_CONFIG_CONTENT?.trim();
+    if (envRaw) {
+      try {
+        const parsed = JSON.parse(envRaw);
+        if (isRecord(parsed) && Object.keys(parsed).length > 0) {
+          out.push({
+            type: 'document',
+            path: 'env:OPENCODE_CONFIG_CONTENT',
+            info: toJsonObject(parsed),
+          });
+        }
+      } catch {
+        void 0;
+      }
+    }
     if (out.length === 0) {
       out.push({ type: 'document', path: layers.paths.userPath, info: {} });
     }
@@ -300,7 +320,8 @@ export class PiResourcesHandler {
 
     if (req.method === 'GET' && pathname === '/api/info') {
       res.json({
-        version: PI_CODING_AGENT_VERSION,
+        version: PI_COMPAT_OPENCODE_VERSION,
+        piVersion: PI_CODING_AGENT_VERSION,
         engine: 'pi',
         pid: process.pid,
         urls: [this.deps.getServerUrl()],
@@ -531,7 +552,7 @@ export class PiResourcesHandler {
       const target = this.resolveSafePath(directory, rel);
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.writeFileSync(target, content, 'utf8');
-      this.deps.events.emit('filesystem.changed', { path: target }, { directory });
+      this.deps.events.emit('filesystem.changed', { file: target }, { directory });
       res.json({ location, data: { path: target } });
       return true;
     }
