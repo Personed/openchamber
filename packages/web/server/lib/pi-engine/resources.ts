@@ -405,12 +405,18 @@ export class PiResourcesHandler {
     }
 
     if (req.method === 'GET' && pathname === '/api/plugin') {
-      res.json({ location, data: [] });
+      res.json({
+        location,
+        data: [{ source: { type: 'builtin' }, state: { status: 'active' } }],
+      });
       return true;
     }
 
     if (req.method === 'POST' && pathname === '/api/plugin/check') {
-      res.json({ location, data: [] });
+      res.json({
+        location,
+        data: [{ source: { type: 'builtin' }, state: { status: 'active' } }],
+      });
       return true;
     }
 

@@ -189,17 +189,20 @@ export const listSessionProjects = (
 ): JsonObject[] => {
   const byId = new Map<string, JsonObject>();
   const defaultLoc = buildLocationInfo(defaultDirectory);
+  const now = Date.now();
   byId.set(defaultLoc.project.id, {
     id: defaultLoc.project.id,
-    worktree: defaultLoc.project.canonical,
+    canonical: defaultLoc.project.canonical,
+    sandboxes: [],
     vcs: fs.existsSync(path.join(defaultLoc.project.canonical, '.git')) ? 'git' : undefined,
-    time: { created: Date.now(), updated: Date.now() },
+    time: { created: now, updated: now },
   });
   for (const record of records.values()) {
     if (!byId.has(record.projectID)) {
       byId.set(record.projectID, {
         id: record.projectID,
-        worktree: record.directory,
+        canonical: record.directory,
+        sandboxes: [],
         vcs: fs.existsSync(path.join(record.directory, '.git')) ? 'git' : undefined,
         time: { created: record.time.created, updated: record.time.updated },
       });

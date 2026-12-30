@@ -37,6 +37,7 @@ import {
   loadSessionIndex,
   persistSessionIndex,
 } from './session-store.js';
+import { createPiCompatTools } from './tool-compat.js';
 
 export interface InboxItem {
   id: string;
@@ -224,6 +225,7 @@ export class PiSessionRuntime {
       resourceLoader: loader,
       sessionManager,
       settingsManager,
+      customTools: createPiCompatTools(record.directory),
     };
     if (model) createOpts.model = model;
 

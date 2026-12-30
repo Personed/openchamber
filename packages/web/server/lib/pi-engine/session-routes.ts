@@ -62,7 +62,9 @@ export const handleSessionHttpRequest = async (
   if (req.method === 'GET' && pathname === '/api/session') {
     const query = req.query ?? {};
     const search = asNonEmptyString(query.search)?.toLowerCase();
-    const parentID = asNonEmptyString(query.parentID);
+    const rawParentID = query.parentID;
+    const rootsOnly = rawParentID === 'null' || rawParentID === '';
+    const parentID = rootsOnly ? undefined : asNonEmptyString(rawParentID);
     const rawDir = asNonEmptyString(query.directory);
     const dirFilter = rawDir ? path.resolve(rawDir) : undefined;
     const projectFilter = asNonEmptyString(query.project);
@@ -71,6 +73,7 @@ export const handleSessionHttpRequest = async (
     const list = runtime
       .allRecords()
       .filter((record) => {
+        if (rootsOnly && record.parentID !== undefined) return false;
         if (parentID && record.parentID !== parentID) return false;
         if (dirFilter && path.resolve(record.directory) !== dirFilter) return false;
         if (projectFilter && record.projectID !== projectFilter) return false;
@@ -92,11 +95,15 @@ export const handleSessionHttpRequest = async (
   if (req.method === 'POST' && pathname === '/api/session') {
     const body = isRecord(req.body) ? req.body : {};
     const bodyLocation = isRecord(body.location) ? asNonEmptyString(body.location.directory) : null;
-    const targetDir = bodyLocation ?? directory;
+    const parentID = asNonEmptyString(body.parentID);
+    const parentRecord = parentID ? runtime.getRecord(parentID) : undefined;
+    const explicitDir = bodyLocation
+      ?? asNonEmptyString(req.query?.directory)
+      ?? asNonEmptyString(req.headers['x-opencode-directory']);
+    const targetDir = explicitDir ?? parentRecord?.directory ?? directory;
     const createInput: Parameters<PiSessionRuntime['createSession']>[0] = { directory: targetDir };
     const id = asNonEmptyString(body.id);
     if (id) createInput.id = id;
-    const parentID = asNonEmptyString(body.parentID);
     if (parentID) createInput.parentID = parentID;
     const title = asNonEmptyString(body.title);
     if (title) createInput.title = title;
@@ -114,10 +121,12 @@ export const handleSessionHttpRequest = async (
   }
 
   if (req.method === 'GET' && pathname === '/api/session/active') {
-    const active = runtime
-      .allRecords()
-      .filter((r) => runtime.isSessionBusy(r.id))
-      .map((r) => toWireSessionInfo(r));
+    const active: Record<string, { type: 'running' }> = {};
+    for (const record of runtime.allRecords()) {
+      if (runtime.isSessionBusy(record.id)) {
+        active[record.id] = { type: 'running' };
+      }
+    }
     res.json({ location, data: active });
     return true;
   }
@@ -357,9 +366,12 @@ export const handleSessionHttpRequest = async (
       const filtered = typeFilter ? messages.filter((m) => m.type === typeFilter) : messages;
       const limitRaw = req.query?.limit;
       const limit = isString(limitRaw) ? Number.parseInt(limitRaw, 10) : undefined;
+      const orderRaw = asNonEmptyString(req.query?.order);
+      const order = orderRaw === 'asc' || orderRaw === 'desc' ? orderRaw : undefined;
       res.json(paginateProjectedMessages(filtered, {
         limit: limit && Number.isFinite(limit) ? limit : undefined,
         cursor: asNonEmptyString(req.query?.cursor) ?? undefined,
+        order,
       }));
       return true;
     }

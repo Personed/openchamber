@@ -274,9 +274,12 @@ export const projectEntriesToWireMessages = (options: ProjectMessagesOptions): J
   let currentVariant = options.defaultModel?.variant;
   let seenCompactionTimestamp = -1;
 
-  for (const entry of options.entries) {
-    const wireId = options.entryMessageIds?.get(entry.id) ?? entry.id;
+  for (let entryIndex = 0; entryIndex < options.entries.length; entryIndex += 1) {
+    const entry = options.entries[entryIndex];
+    if (!entry) continue;
     const created = parseTimestampMs(entry.timestamp);
+    const monotonicId = `msg_${Math.max(0, Math.floor(created)).toString(16).padStart(12, '0')}_${entryIndex.toString(16).padStart(4, '0')}_${entry.id}`;
+    const wireId = options.entryMessageIds?.get(entry.id) ?? monotonicId;
 
     if (entry.type === 'thinking_level_change') {
       currentVariant = entry.thinkingLevel && entry.thinkingLevel !== 'off'
@@ -440,7 +443,30 @@ export const projectEntriesToWireMessages = (options: ProjectMessagesOptions): J
 export interface PaginateMessagesQuery {
   limit?: number | undefined;
   cursor?: string | undefined;
+  order?: 'asc' | 'desc' | undefined;
 }
+
+const decodeMessageCursor = (
+  rawCursor: string | undefined,
+): { id: string; order?: 'asc' | 'desc' } | null => {
+  if (!rawCursor) return null;
+  if (rawCursor.startsWith('before:')) {
+    return { id: rawCursor.slice(7) };
+  }
+  try {
+    const decoded = JSON.parse(Buffer.from(rawCursor, 'base64url').toString('utf8'));
+    if (isRecord(decoded) && isString(decoded.id)) {
+      const order = decoded.order === 'asc' || decoded.order === 'desc' ? decoded.order : undefined;
+      return order ? { id: decoded.id, order } : { id: decoded.id };
+    }
+  } catch {
+    void 0;
+  }
+  return { id: rawCursor };
+};
+
+const encodeMessageCursor = (id: string, order: 'asc' | 'desc', direction: 'next' | 'previous'): string =>
+  Buffer.from(JSON.stringify({ id, order, direction })).toString('base64url');
 
 export const paginateProjectedMessages = (
   messages: ReadonlyArray<JsonObject>,
@@ -452,22 +478,26 @@ export const paginateProjectedMessages = (
     return { data: [], cursor: { previous: null, next: null } };
   }
 
-  let end = total;
-  if (query.cursor) {
-    const raw = query.cursor.startsWith('before:') ? query.cursor.slice(7) : query.cursor;
-    const idx = messages.findIndex((m) => m.id === raw);
+  const parsedCursor = decodeMessageCursor(query.cursor);
+  const order: 'asc' | 'desc' = query.order ?? parsedCursor?.order ?? 'desc';
+  const ordered = order === 'desc' ? [...messages].reverse() : messages;
+
+  let start = 0;
+  if (parsedCursor) {
+    const idx = ordered.findIndex((m) => m.id === parsedCursor.id);
     if (idx !== -1) {
-      end = idx;
-    } else if (/^\d+$/.test(raw)) {
-      end = Math.max(0, Math.min(total, Number.parseInt(raw, 10)));
+      start = idx + 1;
+    } else if (/^\d+$/.test(parsedCursor.id)) {
+      start = Math.max(0, Math.min(total, Number.parseInt(parsedCursor.id, 10)));
     }
   }
 
-  const start = Math.max(0, end - limit);
-  const sliced = messages.slice(start, end);
+  const end = Math.min(total, start + limit);
+  const sliced = ordered.slice(start, end);
   const firstId = sliced[0]?.id;
-  const previous = start > 0 && isString(firstId) ? `before:${firstId}` : null;
-  const next = end < total ? String(Math.min(total, end + limit)) : null;
+  const lastId = sliced[sliced.length - 1]?.id;
+  const previous = start > 0 && isString(firstId) ? encodeMessageCursor(firstId, order, 'previous') : null;
+  const next = end < total && isString(lastId) ? encodeMessageCursor(lastId, order, 'next') : null;
 
   return {
     data: sliced,
