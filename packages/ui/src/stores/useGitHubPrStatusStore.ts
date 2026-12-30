@@ -1516,48 +1516,44 @@ export const deriveSummary = (
 export const summarySignature = (s: PrVisualSummary): string =>
   `${s.provider ?? ''}:${s.number}:${s.visualState}:${s.prState}:${s.draft}:${s.title ?? ''}:${s.url ?? ''}:${s.base ?? ''}:${s.head ?? ''}:${s.canMerge ?? ''}:${s.mergeableState ?? ''}:${s.checks?.state ?? ''}:${s.checks?.total ?? ''}:${s.checks?.success ?? ''}:${s.checks?.failure ?? ''}:${s.checks?.pending ?? ''}:${s.repo?.owner ?? ''}:${s.repo?.repo ?? ''}`;
 
-const PR_SUMMARY_CACHE_MAX_ENTRIES = 300;
-const prSummaryCacheByKey = new Map<string, { sig: string; summary: PrVisualSummary }>();
+const prSummaryByStatus = new WeakMap<SourceControlStatus, Map<string, PrVisualSummary>>();
 
 const getCachedPrSummary = (
-  cacheKey: string,
   status: SourceControlStatus | null | undefined,
   fallbackProvider: string | null = null,
 ): PrVisualSummary | null => {
-  const summary = status ? deriveSummary(status, fallbackProvider) : null;
-  if (!summary) {
-    prSummaryCacheByKey.delete(cacheKey);
-    return null;
-  }
-
-  const sig = summarySignature(summary);
-  const cached = prSummaryCacheByKey.get(cacheKey);
-  if (cached?.sig === sig) return cached.summary;
-
-  if (!cached && prSummaryCacheByKey.size >= PR_SUMMARY_CACHE_MAX_ENTRIES) {
-    const oldestKey = prSummaryCacheByKey.keys().next().value;
-    if (oldestKey !== undefined) prSummaryCacheByKey.delete(oldestKey);
-  }
-  prSummaryCacheByKey.set(cacheKey, { sig, summary });
+  if (!status) return null;
+  const providerKey = fallbackProvider ?? '';
+  const byProvider = prSummaryByStatus.get(status);
+  const existing = byProvider?.get(providerKey);
+  if (existing) return existing;
+  const summary = deriveSummary(status, fallbackProvider);
+  if (!summary) return null;
+  if (byProvider) byProvider.set(providerKey, summary);
+  else prSummaryByStatus.set(status, new Map([[providerKey, summary]]));
   return summary;
 };
 
 export const selectEntryVisualSummary = (entries: Record<string, PrStatusEntry>, key: string): PrVisualSummary | null => {
   const entry = entries[key];
-  return getCachedPrSummary(`entry:${key}`, entry?.status, entry?.identity?.provider ?? null);
+  return getCachedPrSummary(entry?.status, entry?.identity?.provider ?? null);
 };
 
 export const useFreshestSourceControlVisualSummaryForBranch = (
   directory: string | null,
   branch: string | null,
 ): PrVisualSummary | null => {
-  const cacheKey = directory && branch ? JSON.stringify(['source-control-branch', getRuntimeKey(), directory, branch]) : null;
+  const cacheRef = React.useRef<{ sig: string; summary: PrVisualSummary } | null>(null);
   return useGitHubPrStatusStore((state) => {
-    if (!directory || !branch || !cacheKey) return null;
-    const directoryKey = getActiveContextsDirectoryKey(getRuntimeKey(), directory);
-    const contexts = getActiveContexts(state.activeContextRegistrations[directoryKey]);
+    if (!directory || !branch) { cacheRef.current = null; return null; }
+    const contexts = getActiveContexts(state.activeContextRegistrations[getActiveContextsDirectoryKey(getRuntimeKey(), directory)]);
     const entry = getFreshestSourceControlEntryForBranch(state.entries, contexts, branch);
-    return getCachedPrSummary(cacheKey, entry?.status, entry?.identity?.provider ?? null);
+    const summary = getCachedPrSummary(entry?.status, entry?.identity?.provider ?? null);
+    if (!summary) { cacheRef.current = null; return null; }
+    const sig = summarySignature(summary);
+    if (cacheRef.current?.sig === sig) return cacheRef.current.summary;
+    cacheRef.current = { sig, summary };
+    return summary;
   });
 };
 
