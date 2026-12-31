@@ -173,48 +173,60 @@ describe('MCP disconnect', () => {
   test('a status probe already in flight does not resurrect a disconnected server', async () => {
     const workDir = makeTempDir('oc-pi-gaps-mcp-work-');
     const agentDir = makeTempDir('oc-pi-gaps-mcp-agent-');
-    // The fixture answers initialize slowly, so a status probe stays in
-    // flight long enough for a disconnect to land underneath it.
-    fs.writeFileSync(path.join(workDir, 'mcp-fixture.cjs'), [
-      "const readline = require('node:readline');",
-      "readline.createInterface({ input: process.stdin }).on('line', (line) => {",
-      '  const request = JSON.parse(line);',
-      '  if (request.id === undefined) return;',
-      '  setTimeout(() => {',
-      "    const result = { protocolVersion: '2024-11-05', capabilities: {}, serverInfo: { name: 'slow', version: '1.0.0' } };",
-      "    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n');",
-      '  }, 600);',
-      '});',
-      '',
-    ].join('\n'));
-    fs.writeFileSync(path.join(workDir, 'opencode.json'), JSON.stringify({
-      mcp: { servers: { local: { type: 'local', command: ['node', 'mcp-fixture.cjs'] } } },
-    }));
-    const engine = await startPiEngineServer({
-      defaultDirectory: workDir,
-      agentDir,
-      inMemorySessions: true,
+    let releaseProbe: () => void = () => undefined;
+    let markProbeStarted: () => void = () => undefined;
+    const probeStarted = new Promise<void>((resolve) => { markProbeStarted = resolve; });
+    const probeGate = new Promise<void>((resolve) => { releaseProbe = resolve; });
+    const mcpServer = http.createServer(async (_req, res) => {
+      markProbeStarted();
+      await probeGate;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }));
     });
+    await new Promise<void>((resolve) => mcpServer.listen(0, '127.0.0.1', resolve));
     try {
-      const directory = encodeURIComponent(workDir);
-      const statusOf = async (): Promise<string> => {
-        const res = await fetch(`${engine.url}/api/mcp?directory=${directory}`);
-        const data: unknown = (await res.json()).data;
-        const entry = Array.isArray(data) ? data.find((item) => isRecord(item) && item.name === 'local') : undefined;
-        return isRecord(entry) && isRecord(entry.status) ? String(entry.status.status) : 'missing';
-      };
-      // Start a status read whose probe is still running, then disconnect.
-      const inFlight = statusOf();
-      await new Promise((resolve) => setTimeout(resolve, 150));
-      const disconnect = await fetch(
-        `${engine.url}/api/experimental/mcp/local/disconnect?directory=${directory}`,
-        { method: 'POST' },
-      );
-      expect(disconnect.status).toBe(204);
-      await inFlight;
-      expect(await statusOf()).toBe('disabled');
+      const addr = mcpServer.address();
+      const port = isRecord(addr) ? addr.port : 0;
+      fs.writeFileSync(path.join(workDir, 'opencode.json'), JSON.stringify({
+        mcp: {
+          servers: {
+            remote: {
+              type: 'remote',
+              url: `http://127.0.0.1:${port}/mcp`,
+              timeout: { startup: 30000 },
+            },
+          },
+        },
+      }));
+      const engine = await startPiEngineServer({
+        defaultDirectory: workDir,
+        agentDir,
+        inMemorySessions: true,
+      });
+      try {
+        const directory = encodeURIComponent(workDir);
+        const statusOf = async (): Promise<string> => {
+          const res = await fetch(`${engine.url}/api/mcp?directory=${directory}`);
+          const data: unknown = (await res.json()).data;
+          const entry = Array.isArray(data) ? data.find((item) => isRecord(item) && item.name === 'remote') : undefined;
+          return isRecord(entry) && isRecord(entry.status) ? String(entry.status.status) : 'missing';
+        };
+        const inFlight = statusOf();
+        await probeStarted;
+        const disconnect = await fetch(
+          `${engine.url}/api/experimental/mcp/remote/disconnect?directory=${directory}`,
+          { method: 'POST' },
+        );
+        expect(disconnect.status).toBe(204);
+        releaseProbe();
+        expect(await inFlight).toBe('disabled');
+        expect(await statusOf()).toBe('disabled');
+      } finally {
+        await engine.stop();
+      }
     } finally {
-      await engine.stop();
+      releaseProbe();
+      mcpServer.close();
     }
   });
 });

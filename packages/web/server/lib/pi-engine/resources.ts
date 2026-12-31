@@ -280,10 +280,6 @@ export class PiResourcesHandler {
     this.mcpStatus.clear();
   }
 
-  // A probe spawns a process (or fetches) and can finish after a disconnect
-  // or a config reload landed underneath it. Store its result only when
-  // nothing wrote that server's status in between; the newer write wins, so
-  // a slow status read cannot resurrect a disconnected server.
   private async probeAndStoreMcpStatus(
     key: string,
     cfg: McpServerConfig,
