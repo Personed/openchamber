@@ -19,7 +19,7 @@ import {
 import type { PiEventHub } from './events.js';
 import { PiFileWatchRuntime } from './file-watch.js';
 import { collectMarkdownFiles, stripFrontmatterBlock } from './markdown-resources.js';
-import { collectMcpServerConfigs, probeMcpServer } from './mcp-probe.js';
+import { collectMcpServerConfigs, probeMcpServer, type McpServerConfig } from './mcp-probe.js';
 import { splitGitPatch } from './snapshots.js';
 import type { PiModelsAndAuthRuntime } from './models-and-auth.js';
 import type { PiSessionRuntime } from './session-runtime.js';
@@ -41,6 +41,8 @@ export interface PiResourcesDependencies {
 export class PiResourcesHandler {
   private readonly deps: PiResourcesDependencies;
   private readonly mcpStatus = new Map<string, { status: 'connected' | 'disabled' | 'failed' | 'needs_auth'; error?: string | undefined }>();
+  private mcpStatusEpoch = 0;
+  private readonly mcpStatusWrites = new Map<string, number>();
   private readonly projectOverrides = new Map<string, JsonObject>();
   private readonly fileWatch: PiFileWatchRuntime;
 
@@ -265,13 +267,45 @@ export class PiResourcesHandler {
     return `${directory}\0${name}`;
   }
 
+  private writeMcpStatus(
+    key: string,
+    value: { status: 'connected' | 'disabled' | 'failed' | 'needs_auth'; error?: string | undefined },
+  ): void {
+    this.mcpStatusWrites.set(key, (this.mcpStatusWrites.get(key) ?? 0) + 1);
+    this.mcpStatus.set(key, value);
+  }
+
+  private clearMcpStatus(): void {
+    this.mcpStatusEpoch += 1;
+    this.mcpStatus.clear();
+  }
+
+  // A probe spawns a process (or fetches) and can finish after a disconnect
+  // or a config reload landed underneath it. Store its result only when
+  // nothing wrote that server's status in between; the newer write wins, so
+  // a slow status read cannot resurrect a disconnected server.
+  private async probeAndStoreMcpStatus(
+    key: string,
+    cfg: McpServerConfig,
+    directory: string,
+  ): Promise<{ status: 'connected' | 'disabled' | 'failed' | 'needs_auth'; error?: string | undefined }> {
+    const epoch = this.mcpStatusEpoch;
+    const writes = this.mcpStatusWrites.get(key) ?? 0;
+    const probed = await probeMcpServer(cfg, directory);
+    if (epoch === this.mcpStatusEpoch && writes === (this.mcpStatusWrites.get(key) ?? 0)) {
+      this.writeMcpStatus(key, probed);
+      return probed;
+    }
+    return this.mcpStatus.get(key) ?? probed;
+  }
+
   private async listMcpServers(directory: string): Promise<JsonObject[]> {
     const configs = collectMcpServerConfigs(directory);
     const out: JsonObject[] = [];
     for (const cfg of configs) {
       const key = this.mcpStatusKey(directory, cfg.name);
       if (cfg.disabled || cfg.policyDenied) {
-        this.mcpStatus.set(key, { status: 'disabled' });
+        this.writeMcpStatus(key, { status: 'disabled' });
         out.push({ name: cfg.name, status: { status: 'disabled' } });
         continue;
       }
@@ -280,8 +314,7 @@ export class PiResourcesHandler {
         out.push({ name: cfg.name, status: { status: 'disabled' } });
         continue;
       }
-      const probed = await probeMcpServer(cfg, directory);
-      this.mcpStatus.set(key, probed);
+      const probed = await this.probeAndStoreMcpStatus(key, cfg, directory);
       const statusObj: JsonObject = { status: probed.status };
       if (probed.error) statusObj.error = probed.error;
       out.push({ name: cfg.name, status: statusObj });
@@ -327,7 +360,7 @@ export class PiResourcesHandler {
     }
 
     if (req.method === 'POST' && pathname === '/api/location/reload') {
-      this.mcpStatus.clear();
+      this.clearMcpStatus();
       await this.deps.models.syncConfigProviders(directory);
       this.deps.events.emit('config.updated', {}, { directory });
       res.status(204).end();
@@ -466,7 +499,7 @@ export class PiResourcesHandler {
     }
 
     if (req.method === 'PATCH' && pathname === '/api/experimental/config') {
-      this.mcpStatus.clear();
+      this.clearMcpStatus();
       await this.deps.models.syncConfigProviders(directory);
       this.deps.events.emit('config.updated', {}, { directory });
       res.status(204).end();
@@ -507,8 +540,7 @@ export class PiResourcesHandler {
           res.status(400).json({ error: 'MCP server is disabled' });
           return true;
         }
-        const probed = await probeMcpServer(cfg, directory);
-        this.mcpStatus.set(this.mcpStatusKey(directory, serverName), probed);
+        const probed = await this.probeAndStoreMcpStatus(this.mcpStatusKey(directory, serverName), cfg, directory);
         this.deps.events.emit('mcp.status.changed', { server: serverName }, { directory });
         if (probed.status === 'failed') {
           res.status(502).json({ error: probed.error ?? 'Failed to connect to MCP server' });
@@ -523,7 +555,7 @@ export class PiResourcesHandler {
           res.status(404).json({ error: `MCP server ${serverName} not found` });
           return true;
         }
-        this.mcpStatus.set(this.mcpStatusKey(directory, serverName), { status: 'disabled' });
+        this.writeMcpStatus(this.mcpStatusKey(directory, serverName), { status: 'disabled' });
       }
       this.deps.events.emit('mcp.status.changed', { server: serverName }, { directory });
       res.status(204).end();
