@@ -18,6 +18,7 @@ export const handleModelsAndAuthHttpRequest = async (
   const location = { directory: buildLocationInfo(directory).directory };
 
   if (req.method === 'GET' && pathname === '/api/provider') {
+    await runtime.syncConfigProviders(directory);
     const configured = await runtime.getConfiguredProviderSet();
     const providers = runtime.modelRuntime.getProviders().map((p) => runtime.toWireProvider(p, configured));
     res.json({ location, data: providers });
@@ -26,6 +27,7 @@ export const handleModelsAndAuthHttpRequest = async (
 
   const providerMatch = pathname.match(/^\/api\/provider\/([^/]+)$/);
   if (req.method === 'GET' && providerMatch) {
+    await runtime.syncConfigProviders(directory);
     const providerID = decodeURIComponent(providerMatch[1] ?? '');
     const provider = runtime.modelRuntime.getProvider(providerID);
     if (!provider) {
@@ -38,6 +40,7 @@ export const handleModelsAndAuthHttpRequest = async (
   }
 
   if (req.method === 'GET' && pathname === '/api/model') {
+    await runtime.syncConfigProviders(directory);
     const configured = await runtime.getConfiguredProviderSet();
     const explicitOpenCode = await runtime.hasExplicitOpenCodeKey();
     const rawTypes = req.query?.types;
@@ -53,6 +56,7 @@ export const handleModelsAndAuthHttpRequest = async (
   }
 
   if (req.method === 'GET' && pathname === '/api/model/default') {
+    await runtime.syncConfigProviders(directory);
     const configured = await runtime.getConfiguredProviderSet();
     const explicitOpenCode = await runtime.hasExplicitOpenCodeKey();
     const chosen = await runtime.pickDefaultModel(explicitOpenCode, configured);
@@ -64,6 +68,7 @@ export const handleModelsAndAuthHttpRequest = async (
   }
 
   if (req.method === 'GET' && pathname === '/api/integration') {
+    await runtime.syncConfigProviders(directory);
     const integrations = await Promise.all(
       runtime.modelRuntime.getProviders().map((p) => runtime.toWireIntegration(p)),
     );
@@ -73,6 +78,7 @@ export const handleModelsAndAuthHttpRequest = async (
 
   const integrationMatch = pathname.match(/^\/api\/integration\/([^/]+)$/);
   if (req.method === 'GET' && integrationMatch) {
+    await runtime.syncConfigProviders(directory);
     const integrationID = decodeURIComponent(integrationMatch[1] ?? '');
     const provider = runtime.modelRuntime.getProvider(integrationID);
     if (!provider) {
@@ -209,6 +215,12 @@ export const handleModelsAndAuthHttpRequest = async (
 
   const credActivateMatch = pathname.match(/^\/api\/credential\/([^/]+)\/activate$/);
   if (req.method === 'POST' && credActivateMatch) {
+    const credentialID = decodeURIComponent(credActivateMatch[1] ?? '');
+    const providerID = credentialID.startsWith('cred_') ? credentialID.slice(5) : credentialID;
+    if (!(await runtime.hasCredential(providerID))) {
+      res.status(404).json({ error: 'Credential not found' });
+      return true;
+    }
     res.status(204).end();
     return true;
   }
@@ -218,6 +230,16 @@ export const handleModelsAndAuthHttpRequest = async (
     const credentialID = decodeURIComponent(credMatch[1] ?? '');
     const providerID = credentialID.startsWith('cred_') ? credentialID.slice(5) : credentialID;
     if (req.method === 'PATCH') {
+      const body = isRecord(req.body) ? req.body : {};
+      const label = asNonEmptyString(body.label);
+      if (!label) {
+        res.status(400).json({ error: 'label is required' });
+        return true;
+      }
+      if (!(await runtime.setCredentialLabel(providerID, label, directory))) {
+        res.status(404).json({ error: 'Credential not found' });
+        return true;
+      }
       res.status(204).end();
       return true;
     }

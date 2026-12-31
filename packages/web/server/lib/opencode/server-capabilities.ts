@@ -16,7 +16,7 @@ export const conversationRewindState = (supported: boolean | undefined): OpenCod
   pendingCapabilities: supported === undefined ? [CONVERSATION_ONLY_REWIND_CAPABILITY] : [],
 });
 
-const runsOwnBundledServer = (snapshot: OpenCodeCapabilitySnapshot) => snapshot.opencodeLaunchWrapperType === 'bundled-server'
+const runsOwnBundledServer = (snapshot: OpenCodeCapabilitySnapshot) => (snapshot.opencodeLaunchWrapperType === 'bundled-server' || snapshot.opencodeLaunchWrapperType === 'builtin-pi')
   && snapshot.opencodeBinarySource !== 'external' && snapshot.opencodeBinarySource !== 'shared-service';
 
 export const openCodeServerCapabilityState = async (

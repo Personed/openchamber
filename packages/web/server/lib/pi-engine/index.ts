@@ -2,6 +2,7 @@ export {
   PI_CODING_AGENT_VERSION,
   buildLocationInfo,
   canonicalizeDirectory,
+  eventIdForMessageID,
   nextEngineId,
   projectIdForDirectory,
   resolveDirectoryFromRequest,
@@ -17,7 +18,8 @@ export type {
   SessionWireModelRef,
   TokenUsagePayload,
 } from './contracts.js';
-export { PiEventHub, mapPiStopReason, mapPiToolNameToWire, piUsageToTokens } from './events.js';
+export { PiEventHub, mapPiStopReason, mapPiToolNameToWire, parseProviderError, piUsageToTokens } from './events.js';
+export { discoverOpenCodePluginEntries, loadOpenCodePlugins, type LoadedOpenCodePlugins, type OpenCodePluginCallbacks } from './plugins.js';
 export { PiModelsAndAuthRuntime, type PiModelsAndAuthOptions } from './models-and-auth.js';
 export {
   OPENCODE_FREE_API_KEY,

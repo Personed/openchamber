@@ -69,7 +69,9 @@ describe('chat error recovery across sessions', () => {
   const expectError = (sessionId: string) => {
     expect(container.textContent).toContain(texts.title);
     expect(container.textContent).toContain(`Session: ${sessionId}`);
-    expect(container.querySelector('pre')?.textContent).toBe(`Error: Failed ${sessionId}`);
+    const details = container.querySelector('pre')?.textContent ?? '';
+    expect(details).toContain(`Error: Failed ${sessionId}`);
+    expect(details).toContain('Chat');
     expect(container.querySelector('[data-chat]')).toBeNull();
   };
 

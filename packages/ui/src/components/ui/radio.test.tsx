@@ -13,4 +13,10 @@ describe('Radio', () => {
       expect(markup.includes('role="radio"')).toBe(!deselectable);
     }
   });
+
+  test('presentational mark renders no nested button', () => {
+    const markup = renderToStaticMarkup(<Radio checked onChange={() => {}} deselectable presentational />);
+    expect(markup.includes('<button')).toBe(false);
+    expect(markup.includes('data-choice-mark')).toBe(true);
+  });
 });

@@ -3,7 +3,7 @@ import type { AssistantMessage, Usage } from '@earendil-works/pi-ai';
 import type { Request, Response } from '../shared/http-contracts.js';
 import type { JsonObject } from '../shared/json-values.js';
 import { isRecord, isString } from '../shared/object-guards.js';
-import { nextEngineId, toJsonValue, type PiEngineEvent, type TokenUsagePayload } from './contracts.js';
+import { nextEngineId, OPENCHAMBER_TOOL_FILES_KEY, toJsonObject, toJsonValue, type PiEngineEvent, type TokenUsagePayload } from './contracts.js';
 
 const SSE_HEARTBEAT_MS = 10_000;
 
@@ -41,6 +41,30 @@ export const mapPiStopReason = (
   }
 };
 
+export const toolFilesFromDetails = (details: JsonObject | undefined): JsonObject[] => {
+  if (!details) return [];
+  const files = details[OPENCHAMBER_TOOL_FILES_KEY];
+  if (!Array.isArray(files)) return [];
+  const out: JsonObject[] = [];
+  for (const file of files) {
+    if (!isRecord(file) || !isString(file.uri)) continue;
+    const item: JsonObject = { type: 'file', uri: file.uri };
+    if (isString(file.name)) item.name = file.name;
+    if (isString(file.mime)) item.mime = file.mime;
+    out.push(item);
+  }
+  return out;
+};
+
+export const stripToolFilesFromMetadata = (
+  details: JsonObject | undefined,
+): JsonObject | undefined => {
+  if (!details) return undefined;
+  const converted = toJsonObject(details);
+  delete converted[OPENCHAMBER_TOOL_FILES_KEY];
+  return converted;
+};
+
 const extractToolResultContent = <Result>(result: Result): JsonObject[] => {
   if (isRecord(result) && Array.isArray(result.content)) {
     const items: JsonObject[] = [];
@@ -56,15 +80,87 @@ const extractToolResultContent = <Result>(result: Result): JsonObject[] => {
         });
       }
     }
+    items.push(...toolFilesFromDetails(isRecord(result.details) ? toJsonObject(result.details) : undefined));
     if (items.length > 0) return items;
   }
   return [{ type: 'text', text: isString(result) ? result : '' }];
 };
 
 const extractToolMetadata = <Result>(result: Result): JsonObject | undefined => {
-  if (!isRecord(result) || !isRecord(result.details)) return undefined;
-  const converted = toJsonValue(result.details);
-  return isRecord(converted) ? converted : undefined;
+  if (!isRecord(result)) return undefined;
+  return stripToolFilesFromMetadata(isRecord(result.details) ? toJsonObject(result.details) : undefined);
+};
+
+export interface CapturedProviderError {
+  status: number;
+  body: string;
+}
+
+const capturedProviderErrors = new Map<string, CapturedProviderError>();
+
+export const captureProviderErrorBody = (sessionID: string, status: number, body: string): void => {
+  const trimmed = body.trim();
+  if (trimmed) capturedProviderErrors.set(sessionID, { status, body: trimmed.slice(0, 16_000) });
+};
+
+export const peekCapturedProviderError = (sessionID: string): CapturedProviderError | undefined =>
+  capturedProviderErrors.get(sessionID);
+
+export const clearCapturedProviderError = (sessionID: string): void => {
+  capturedProviderErrors.delete(sessionID);
+};
+
+export const assistantMetaData = (id: string, stopReason: string, sessionID: string): JsonObject => {
+  const captured = stopReason === 'error' ? peekCapturedProviderError(sessionID) : undefined;
+  const data: JsonObject = { id };
+  if (captured) {
+    data.errorResponseBody = captured.body;
+    data.errorStatus = captured.status;
+  }
+  return data;
+};
+
+const providerErrorFromBody = (
+  body: string,
+  fallbackType: string,
+  status: number | undefined,
+): JsonObject | null => {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    if (!isRecord(parsed)) return null;
+    const inner = isRecord(parsed.error) ? parsed.error : parsed;
+    if (!isString(inner.message) || !inner.message) return null;
+    const error: JsonObject = {
+      type: isString(inner.type) && inner.type ? inner.type : fallbackType,
+      message: inner.message,
+      response: { body },
+    };
+    if (status !== undefined) error.status = status;
+    return error;
+  } catch {
+    return null;
+  }
+};
+
+export const parseProviderError = (
+  rawMessage: string,
+  fallbackType = 'ProviderError',
+  captured?: CapturedProviderError,
+): JsonObject => {
+  if (captured) {
+    const fromCaptured = providerErrorFromBody(captured.body, fallbackType, captured.status);
+    if (fromCaptured) return fromCaptured;
+  }
+  const message = rawMessage || 'Request failed';
+  const jsonStart = message.indexOf('{');
+  if (jsonStart >= 0) {
+    const candidate = message.slice(jsonStart).trim();
+    const statusMatch = message.slice(0, jsonStart).match(/\b([1-5]\d\d)\b/);
+    const status = statusMatch?.[1] ? Number.parseInt(statusMatch[1], 10) : undefined;
+    const fromCandidate = providerErrorFromBody(candidate, fallbackType, status);
+    if (fromCandidate) return fromCandidate;
+  }
+  return { type: fallbackType, message };
 };
 
 interface ActiveBlockTracker {
@@ -90,7 +186,9 @@ export interface SessionEventBindingOptions {
   directory: string;
   getAgent: () => string;
   getVariant: () => string | undefined;
-  onAssistantEnd?: (message: AssistantMessage, assistantMessageID: string) => void;
+  getStartSnapshot?: () => string | undefined;
+  onAssistantEnd?: (message: AssistantMessage, assistantMessageID: string, touchedFiles?: ReadonlyArray<string>) => Promise<void> | void;
+  onToolFilesTouched?: (assistantMessageID: string, touchedFiles: ReadonlyArray<string>) => Promise<void> | void;
   onRunSettled?: (outcome: 'succeeded' | 'failed' | 'interrupted', errorMessage?: string) => void;
 }
 
@@ -112,6 +210,8 @@ export class PiEventHub {
       this.listeners.delete(listener);
     };
   }
+
+  private readonly compactionIds = new Map<string, string>();
 
   emit(
     type: string,
@@ -159,6 +259,10 @@ export class PiEventHub {
   attachSession(session: AgentSession, options: SessionEventBindingOptions): () => void {
     let activeStep: ActiveStepTracker | null = null;
     let lastErrorMessage: string | undefined;
+    let lastAssistantMessageID: string | undefined;
+    const assistantMessageIDByCallID = new Map<string, string>();
+    const touchedFiles = new Set<string>();
+    let pendingAssistantEnd: Promise<void> | null = null;
 
     const closeOpenBlock = (contentIndex: number, block: ActiveBlockTracker) => {
       if (!activeStep) return;
@@ -190,6 +294,7 @@ export class PiEventHub {
     const ensureAssistantStep = (message: AssistantMessage): ActiveStepTracker => {
       if (activeStep) return activeStep;
       const assistantMessageID = nextEngineId('msg');
+      lastAssistantMessageID = assistantMessageID;
       const modelObj: JsonObject = {
         providerID: String(message.provider),
         id: message.model,
@@ -206,13 +311,16 @@ export class PiEventHub {
         blocksByContentIndex: new Map(),
         startedToolCalls: new Set(),
       };
-      this.emit('session.step.started', {
+      const stepData: JsonObject = {
         sessionID: options.sessionID,
         assistantMessageID,
         agent: options.getAgent(),
         model: modelObj,
         started,
-      }, { directory: options.directory, durableSessionID: options.sessionID });
+      };
+      const startSnap = options.getStartSnapshot?.();
+      if (startSnap) stepData.snapshot = startSnap;
+      this.emit('session.step.started', stepData, { directory: options.directory, durableSessionID: options.sessionID });
       return activeStep;
     };
 
@@ -356,6 +464,7 @@ export class PiEventHub {
           closeOpenBlock(sub.contentIndex, block);
         }
         const callID = sub.toolCall.id;
+        assistantMessageIDByCallID.set(callID, step.assistantMessageID);
         if (!step.startedToolCalls.has(callID)) {
           step.startedToolCalls.add(callID);
           this.emit('session.tool.input.started', {
@@ -376,10 +485,12 @@ export class PiEventHub {
       }
     };
 
-    return session.subscribe((event) => {
+    return session.subscribe(async (event) => {
       switch (event.type) {
         case 'agent_start':
           lastErrorMessage = undefined;
+          clearCapturedProviderError(options.sessionID);
+          touchedFiles.clear();
           this.emit('session.execution.started', {
             sessionID: options.sessionID,
           }, { directory: options.directory, durableSessionID: options.sessionID });
@@ -410,7 +521,11 @@ export class PiEventHub {
                 sessionID: options.sessionID,
                 assistantMessageID: step.assistantMessageID,
                 finish: event.message.stopReason === 'aborted' ? 'unknown' : 'error',
-                error: { type: event.message.stopReason === 'aborted' ? 'MessageAbortedError' : 'ProviderError', message: errorMsg },
+                error: parseProviderError(
+                  errorMsg,
+                  event.message.stopReason === 'aborted' ? 'MessageAbortedError' : 'ProviderError',
+                  event.message.stopReason === 'error' ? peekCapturedProviderError(options.sessionID) : undefined,
+                ),
                 cost,
                 tokens: {
                   input: tokens.input,
@@ -420,6 +535,7 @@ export class PiEventHub {
                 },
               }, { directory: options.directory, durableSessionID: options.sessionID });
             } else {
+              clearCapturedProviderError(options.sessionID);
               this.emit('session.step.ended', {
                 sessionID: options.sessionID,
                 assistantMessageID: step.assistantMessageID,
@@ -433,14 +549,23 @@ export class PiEventHub {
                 },
               }, { directory: options.directory, durableSessionID: options.sessionID });
             }
-            options.onAssistantEnd?.(event.message, step.assistantMessageID);
+            const assistantMessage = event.message;
+            const assistantMessageID = step.assistantMessageID;
+            const touched = Array.from(touchedFiles);
+            pendingAssistantEnd = Promise.resolve()
+              .then(() => options.onAssistantEnd?.(assistantMessage, assistantMessageID, touched))
+              .then(() => undefined);
             activeStep = null;
           }
           break;
         }
 
         case 'tool_execution_start': {
-          const assistantMessageID = activeStep?.assistantMessageID ?? nextEngineId('msg');
+          const assistantMessageID = activeStep?.assistantMessageID
+            ?? assistantMessageIDByCallID.get(event.toolCallId)
+            ?? lastAssistantMessageID
+            ?? nextEngineId('msg');
+          assistantMessageIDByCallID.set(event.toolCallId, assistantMessageID);
           if (activeStep && !activeStep.startedToolCalls.has(event.toolCallId)) {
             activeStep.startedToolCalls.add(event.toolCallId);
             this.emit('session.tool.input.started', {
@@ -451,6 +576,13 @@ export class PiEventHub {
             }, { directory: options.directory, durableSessionID: options.sessionID });
           }
           const argsVal = toJsonValue(event.args ?? {});
+          const wireTool = mapPiToolNameToWire(event.toolName);
+          if ((wireTool === 'edit' || wireTool === 'write' || wireTool === 'patch') && isRecord(argsVal)) {
+            const targetPath = isString(argsVal.filePath)
+              ? argsVal.filePath
+              : (isString(argsVal.path) ? argsVal.path : (isString(argsVal.file) ? argsVal.file : ''));
+            if (targetPath) touchedFiles.add(targetPath);
+          }
           this.emit('session.tool.called', {
             sessionID: options.sessionID,
             assistantMessageID,
@@ -462,19 +594,26 @@ export class PiEventHub {
         }
 
         case 'tool_execution_update': {
-          const assistantMessageID = activeStep?.assistantMessageID ?? nextEngineId('msg');
+          const assistantMessageID = activeStep?.assistantMessageID
+            ?? assistantMessageIDByCallID.get(event.toolCallId)
+            ?? lastAssistantMessageID
+            ?? nextEngineId('msg');
           const metadata = extractToolMetadata(event.partialResult) ?? {};
           this.emit('session.tool.progress', {
             sessionID: options.sessionID,
             assistantMessageID,
             id: event.toolCallId,
             metadata,
-          }, { directory: options.directory });
+          }, { directory: options.directory, durableSessionID: options.sessionID });
           break;
         }
 
         case 'tool_execution_end': {
-          const assistantMessageID = activeStep?.assistantMessageID ?? nextEngineId('msg');
+          const assistantMessageID = activeStep?.assistantMessageID
+            ?? assistantMessageIDByCallID.get(event.toolCallId)
+            ?? lastAssistantMessageID
+            ?? nextEngineId('msg');
+          assistantMessageIDByCallID.delete(event.toolCallId);
           const content = extractToolResultContent(event.result);
           const metadata = extractToolMetadata(event.result);
           if (event.isError) {
@@ -500,6 +639,19 @@ export class PiEventHub {
             if (metadata) data.metadata = metadata;
             this.emit('session.tool.success', data, { directory: options.directory, durableSessionID: options.sessionID });
           }
+          const wireTool = mapPiToolNameToWire(event.toolName);
+          if (wireTool === 'edit' || wireTool === 'write' || wireTool === 'patch' || wireTool === 'shell') {
+            this.emit('filesystem.changed', { file: '' }, { directory: options.directory });
+          }
+          if (!event.isError && (wireTool === 'edit' || wireTool === 'write' || wireTool === 'patch') && touchedFiles.size > 0) {
+            const maybeToolSnap = options.onToolFilesTouched?.(assistantMessageID, Array.from(touchedFiles));
+            if (maybeToolSnap) {
+              const prev = pendingAssistantEnd;
+              pendingAssistantEnd = prev
+                ? prev.then(() => Promise.resolve(maybeToolSnap))
+                : Promise.resolve(maybeToolSnap);
+            }
+          }
           break;
         }
 
@@ -513,13 +665,36 @@ export class PiEventHub {
           }, { directory: options.directory, durableSessionID: options.sessionID });
           break;
 
-        case 'compaction_end':
+        case 'compaction_start': {
+          const eventID = nextEngineId('evt');
+          this.compactionIds.set(options.sessionID, eventID);
+          this.emit('session.compaction.started', {
+            sessionID: options.sessionID,
+            reason: event.reason === 'manual' ? 'manual' : 'auto',
+          }, { directory: options.directory, durableSessionID: options.sessionID, id: eventID });
+          break;
+        }
+
+        case 'compaction_end': {
+          const eventID = this.compactionIds.get(options.sessionID) ?? nextEngineId('evt');
+          this.compactionIds.delete(options.sessionID);
+          const scope = { directory: options.directory, durableSessionID: options.sessionID, id: eventID };
+          const reason = event.reason === 'manual' ? 'manual' : 'auto';
           if (!event.aborted && event.result) {
-            this.emit('session.compacted', {
+            this.emit('session.compaction.ended', {
               sessionID: options.sessionID,
-            }, { directory: options.directory, durableSessionID: options.sessionID });
+              reason,
+              text: event.result.summary ?? '',
+            }, scope);
+          } else {
+            this.emit('session.compaction.failed', {
+              sessionID: options.sessionID,
+              reason,
+              error: { type: 'CompactionError', message: event.errorMessage ?? 'Compaction was aborted' },
+            }, scope);
           }
           break;
+        }
 
         case 'session_info_changed':
           if (event.name !== undefined) {
@@ -531,6 +706,11 @@ export class PiEventHub {
           break;
 
         case 'agent_settled': {
+          if (pendingAssistantEnd) {
+            const pending = pendingAssistantEnd;
+            pendingAssistantEnd = null;
+            await pending;
+          }
           if (event.aborted) {
             this.emit('session.execution.interrupted', {
               sessionID: options.sessionID,
@@ -540,7 +720,7 @@ export class PiEventHub {
           } else if (lastErrorMessage) {
             this.emit('session.execution.failed', {
               sessionID: options.sessionID,
-              error: { type: 'ProviderError', message: lastErrorMessage },
+              error: parseProviderError(lastErrorMessage, 'ProviderError', peekCapturedProviderError(options.sessionID)),
             }, { directory: options.directory, durableSessionID: options.sessionID });
             options.onRunSettled?.('failed', lastErrorMessage);
           } else {
@@ -549,6 +729,7 @@ export class PiEventHub {
             }, { directory: options.directory, durableSessionID: options.sessionID });
             options.onRunSettled?.('succeeded');
           }
+          clearCapturedProviderError(options.sessionID);
           break;
         }
 

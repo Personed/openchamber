@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { loadSkills } from '@earendil-works/pi-coding-agent';
 import type { Request, Response } from '../shared/http-contracts.js';
@@ -11,42 +11,21 @@ import { AGENT_DIR, COMMAND_DIR, SKILL_DIR, readConfigLayers } from '../opencode
 import { parseModelSelection } from '../opencode/config-v2.js';
 import {
   buildLocationInfo,
-  nextEngineId,
   PI_CODING_AGENT_VERSION,
+  PI_COMPAT_OPENCODE_VERSION,
   resolveDirectoryFromRequest,
   toJsonObject,
 } from './contracts.js';
 import type { PiEventHub } from './events.js';
+import { PiFileWatchRuntime } from './file-watch.js';
+import { collectMarkdownFiles, stripFrontmatterBlock } from './markdown-resources.js';
+import { collectMcpServerConfigs, probeMcpServer, type McpServerConfig } from './mcp-probe.js';
+import { splitGitPatch } from './snapshots.js';
 import type { PiModelsAndAuthRuntime } from './models-and-auth.js';
 import type { PiSessionRuntime } from './session-runtime.js';
+import type { ShellJobsRuntime } from './shell-jobs.js';
 
 const execFileAsync = promisify(execFile);
-
-interface ShellJob {
-  id: string;
-  status: 'running' | 'exited' | 'timeout' | 'killed';
-  command: string;
-  cwd: string;
-  shell: string;
-  file: string;
-  pid?: number | undefined;
-  exit?: number | undefined;
-  signal?: string | undefined;
-  output: string;
-  time: {
-    started: number;
-    completed?: number | undefined;
-  };
-  child?: ChildProcess | undefined;
-}
-
-interface FrontmatterMeta {
-  description?: string;
-  model?: string;
-  mode?: string;
-  hidden?: boolean;
-  body: string;
-}
 
 export interface PiResourcesDependencies {
   agentDir: string;
@@ -54,53 +33,22 @@ export interface PiResourcesDependencies {
   events: PiEventHub;
   models: PiModelsAndAuthRuntime;
   sessions: PiSessionRuntime;
+  shellJobs: ShellJobsRuntime;
   getServerUrl: () => string;
+  extraSkillDirs?: ReadonlyArray<string> | undefined;
 }
-
-const stripFrontmatterBlock = (raw: string): FrontmatterMeta => {
-  const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
-  if (!match) return { body: raw };
-  const meta: FrontmatterMeta = { body: match[2] ?? '' };
-  for (const line of (match[1] ?? '').split(/\r?\n/)) {
-    const colon = line.indexOf(':');
-    if (colon <= 0) continue;
-    const key = line.slice(0, colon).trim();
-    const val = line.slice(colon + 1).trim().replace(/^["']|["']$/g, '');
-    if (key === 'description') meta.description = val;
-    if (key === 'model') meta.model = val;
-    if (key === 'mode') meta.mode = val;
-    if (key === 'hidden') meta.hidden = val === 'true';
-  }
-  return meta;
-};
-
-const collectMarkdownFiles = (dir: string): Array<{ name: string; filePath: string; content: string }> => {
-  if (!fs.existsSync(dir)) return [];
-  const items: Array<{ name: string; filePath: string; content: string }> = [];
-  try {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
-      const filePath = path.join(dir, entry.name);
-      items.push({
-        name: entry.name.slice(0, -3),
-        filePath,
-        content: fs.readFileSync(filePath, 'utf8'),
-      });
-    }
-  } catch {
-    return [];
-  }
-  return items;
-};
 
 export class PiResourcesHandler {
   private readonly deps: PiResourcesDependencies;
-  private readonly shellJobs = new Map<string, ShellJob>();
-  private readonly mcpStatus = new Map<string, 'connected' | 'disabled' | 'pending'>();
+  private readonly mcpStatus = new Map<string, { status: 'connected' | 'disabled' | 'failed' | 'needs_auth'; error?: string | undefined }>();
+  private mcpStatusEpoch = 0;
+  private readonly mcpStatusWrites = new Map<string, number>();
   private readonly projectOverrides = new Map<string, JsonObject>();
+  private readonly fileWatch: PiFileWatchRuntime;
 
   constructor(deps: PiResourcesDependencies) {
     this.deps = deps;
+    this.fileWatch = new PiFileWatchRuntime(deps.events);
   }
 
   private resolveSafePath(directory: string, rawPath: string): string {
@@ -120,12 +68,12 @@ export class PiResourcesHandler {
       mode: 'primary' | 'subagent' | 'all';
       hidden: boolean;
     }> = [
-      { id: 'build', name: 'build', description: 'Default coding agent with full workspace tools', mode: 'primary', hidden: false },
-      { id: 'plan', name: 'plan', description: 'Read-only planning and analysis agent', mode: 'primary', hidden: false },
-      { id: 'general', name: 'general', description: 'General-purpose subagent', mode: 'subagent', hidden: false },
-      { id: 'explore', name: 'explore', description: 'Fast codebase exploration subagent', mode: 'subagent', hidden: false },
-      { id: 'title', name: 'title', description: 'Generates concise session titles', mode: 'subagent', hidden: true },
-      { id: 'compaction', name: 'compaction', description: 'Summarizes conversation history', mode: 'subagent', hidden: true },
+      { id: 'build', name: 'Build', description: 'Default coding agent with full workspace tools', mode: 'primary', hidden: false },
+      { id: 'plan', name: 'Plan', description: 'Read-only planning and analysis agent', mode: 'primary', hidden: false },
+      { id: 'general', name: 'General', description: 'General-purpose subagent', mode: 'subagent', hidden: false },
+      { id: 'explore', name: 'Explore', description: 'Fast codebase exploration subagent', mode: 'subagent', hidden: false },
+      { id: 'title', name: 'Title', description: 'Generates concise session titles', mode: 'subagent', hidden: true },
+      { id: 'compaction', name: 'Compaction', description: 'Summarizes conversation history', mode: 'subagent', hidden: true },
     ];
 
     for (const d of defaults) {
@@ -135,6 +83,7 @@ export class PiResourcesHandler {
         description: d.description,
         mode: d.mode,
         hidden: d.hidden,
+        native: true,
         request: defaultRequest,
         permissions: [],
       });
@@ -144,14 +93,16 @@ export class PiResourcesHandler {
       for (const file of collectMarkdownFiles(dir)) {
         const meta = stripFrontmatterBlock(file.content);
         const parsedModel = meta.model ? parseModelSelection(meta.model) : null;
+        const existing = agentsByName.get(file.name);
         const entry: JsonObject = {
           id: file.name,
-          name: file.name,
+          name: existing && isString(existing.name) ? existing.name : file.name,
           mode: meta.mode === 'subagent' || meta.mode === 'all' ? meta.mode : 'primary',
           hidden: Boolean(meta.hidden),
           request: defaultRequest,
           permissions: [],
         };
+        if (existing?.native === true) entry.native = true;
         if (meta.description) entry.description = meta.description;
         if (meta.body.trim()) entry.system = meta.body.trim();
         if (parsedModel) {
@@ -161,6 +112,10 @@ export class PiResourcesHandler {
           };
           if (parsedModel.variant) modelObj.variant = parsedModel.variant;
           entry.model = modelObj;
+        }
+        if (meta.disabled) {
+          agentsByName.delete(file.name);
+          continue;
         }
         agentsByName.set(file.name, entry);
       }
@@ -173,6 +128,10 @@ export class PiResourcesHandler {
       if (section) {
         for (const [id, raw] of Object.entries(section)) {
           if (!isRecord(raw)) continue;
+          if (raw.disable === true || raw.disabled === true) {
+            agentsByName.delete(id);
+            continue;
+          }
           const prev = agentsByName.get(id) ?? {
             id,
             name: id,
@@ -207,10 +166,16 @@ export class PiResourcesHandler {
     const loaded = loadSkills({
       cwd: directory,
       agentDir: this.deps.agentDir,
-      skillPaths: [SKILL_DIR, path.join(directory, '.opencode', 'skills')],
+      skillPaths: [
+        SKILL_DIR,
+        path.join(os.homedir(), '.agents', 'skills'),
+        path.join(directory, '.opencode', 'skills'),
+        path.join(directory, '.agents', 'skills'),
+        ...(this.deps.extraSkillDirs ?? []),
+      ],
       includeDefaults: true,
     });
-    return loaded.skills.map((skill) => {
+    const skills: JsonObject[] = loaded.skills.map((skill) => {
       let content = '';
       try {
         content = fs.readFileSync(skill.filePath, 'utf8');
@@ -226,10 +191,26 @@ export class PiResourcesHandler {
         content,
       };
     });
+    if (!skills.some((s) => s.id === 'opencode' || s.name === 'OpenCode')) {
+      skills.push({
+        id: 'opencode',
+        name: 'OpenCode',
+        description: 'OpenCode built-in documentation and workflow guide',
+        autoinvoke: false,
+        path: '<built-in>',
+        source: 'opencode',
+        content: '',
+      });
+    }
+    return skills;
   }
 
   private listCommands(directory: string): JsonObject[] {
     const byName = new Map<string, JsonObject>();
+    byName.set('init', {
+      name: 'init',
+      description: 'guided AGENTS.md setup',
+    });
     for (const dir of [
       COMMAND_DIR,
       path.join(directory, '.opencode', 'commands'),
@@ -261,25 +242,78 @@ export class PiResourcesHandler {
     pushLayer(layers.paths.userOverridePath, layers.userOverrideConfig);
     pushLayer(layers.paths.projectPath, layers.projectConfig);
     pushLayer(layers.paths.customPath, layers.customConfig);
+    const envRaw = process.env.OPENCODE_CONFIG_CONTENT?.trim();
+    if (envRaw) {
+      try {
+        const parsed = JSON.parse(envRaw);
+        if (isRecord(parsed) && Object.keys(parsed).length > 0) {
+          out.push({
+            type: 'document',
+            path: 'env:OPENCODE_CONFIG_CONTENT',
+            info: toJsonObject(parsed),
+          });
+        }
+      } catch {
+        void 0;
+      }
+    }
     if (out.length === 0) {
       out.push({ type: 'document', path: layers.paths.userPath, info: {} });
     }
     return out;
   }
 
-  private listMcpServers(directory: string): JsonObject[] {
-    const layers = readConfigLayers(directory);
-    const mcpObj = isRecord(layers.mergedConfig.mcp) ? layers.mergedConfig.mcp : {};
+  private mcpStatusKey(directory: string, name: string): string {
+    return `${directory}\0${name}`;
+  }
+
+  private writeMcpStatus(
+    key: string,
+    value: { status: 'connected' | 'disabled' | 'failed' | 'needs_auth'; error?: string | undefined },
+  ): void {
+    this.mcpStatusWrites.set(key, (this.mcpStatusWrites.get(key) ?? 0) + 1);
+    this.mcpStatus.set(key, value);
+  }
+
+  private clearMcpStatus(): void {
+    this.mcpStatusEpoch += 1;
+    this.mcpStatus.clear();
+  }
+
+  private async probeAndStoreMcpStatus(
+    key: string,
+    cfg: McpServerConfig,
+    directory: string,
+  ): Promise<{ status: 'connected' | 'disabled' | 'failed' | 'needs_auth'; error?: string | undefined }> {
+    const epoch = this.mcpStatusEpoch;
+    const writes = this.mcpStatusWrites.get(key) ?? 0;
+    const probed = await probeMcpServer(cfg, directory);
+    if (epoch === this.mcpStatusEpoch && writes === (this.mcpStatusWrites.get(key) ?? 0)) {
+      this.writeMcpStatus(key, probed);
+      return probed;
+    }
+    return this.mcpStatus.get(key) ?? probed;
+  }
+
+  private async listMcpServers(directory: string): Promise<JsonObject[]> {
+    const configs = collectMcpServerConfigs(directory);
     const out: JsonObject[] = [];
-    for (const [name, raw] of Object.entries(mcpObj)) {
-      if (!isRecord(raw)) continue;
-      const enabled = raw.enabled !== false;
-      const override = this.mcpStatus.get(name);
-      const status = override ?? (enabled ? 'connected' : 'disabled');
-      out.push({
-        name,
-        status: { status },
-      });
+    for (const cfg of configs) {
+      const key = this.mcpStatusKey(directory, cfg.name);
+      if (cfg.disabled || cfg.policyDenied) {
+        this.writeMcpStatus(key, { status: 'disabled' });
+        out.push({ name: cfg.name, status: { status: 'disabled' } });
+        continue;
+      }
+      const existing = this.mcpStatus.get(key);
+      if (existing && existing.status === 'disabled') {
+        out.push({ name: cfg.name, status: { status: 'disabled' } });
+        continue;
+      }
+      const probed = await this.probeAndStoreMcpStatus(key, cfg, directory);
+      const statusObj: JsonObject = { status: probed.status };
+      if (probed.error) statusObj.error = probed.error;
+      out.push({ name: cfg.name, status: statusObj });
     }
     return out;
   }
@@ -300,7 +334,8 @@ export class PiResourcesHandler {
 
     if (req.method === 'GET' && pathname === '/api/info') {
       res.json({
-        version: PI_CODING_AGENT_VERSION,
+        version: PI_COMPAT_OPENCODE_VERSION,
+        piVersion: PI_CODING_AGENT_VERSION,
         engine: 'pi',
         pid: process.pid,
         urls: [this.deps.getServerUrl()],
@@ -321,9 +356,38 @@ export class PiResourcesHandler {
     }
 
     if (req.method === 'POST' && pathname === '/api/location/reload') {
+      this.clearMcpStatus();
       await this.deps.models.syncConfigProviders(directory);
       this.deps.events.emit('config.updated', {}, { directory });
       res.status(204).end();
+      return true;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/pty') {
+      res.json({ location, data: [] });
+      return true;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/reference') {
+      res.json({ location, data: [] });
+      return true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/debug/heap-dump') {
+      const { writeHeapSnapshot } = await import('node:v8');
+      const snapshotPath = writeHeapSnapshot();
+      const memory = process.memoryUsage();
+      res.json({
+        path: snapshotPath,
+        pid: process.pid,
+        memory: {
+          rss: memory.rss,
+          heapTotal: memory.heapTotal,
+          heapUsed: memory.heapUsed,
+          external: memory.external,
+          arrayBuffers: memory.arrayBuffers,
+        },
+      });
       return true;
     }
 
@@ -431,6 +495,7 @@ export class PiResourcesHandler {
     }
 
     if (req.method === 'PATCH' && pathname === '/api/experimental/config') {
+      this.clearMcpStatus();
       await this.deps.models.syncConfigProviders(directory);
       this.deps.events.emit('config.updated', {}, { directory });
       res.status(204).end();
@@ -444,7 +509,7 @@ export class PiResourcesHandler {
     }
 
     if (req.method === 'GET' && pathname === '/api/mcp') {
-      res.json({ location, data: this.listMcpServers(directory) });
+      res.json({ location, data: await this.listMcpServers(directory) });
       return true;
     }
 
@@ -457,12 +522,36 @@ export class PiResourcesHandler {
     if (mcpMatch) {
       const serverName = decodeURIComponent(mcpMatch[1] ?? '');
       const action = mcpMatch[2];
-      if (action === 'connect') {
-        this.mcpStatus.set(serverName, 'connected');
-      } else if (action === 'disconnect' || req.method === 'DELETE') {
-        this.mcpStatus.set(serverName, 'disabled');
-      } else if (req.method === 'PUT') {
-        this.mcpStatus.set(serverName, 'connected');
+      if (action === 'connect' || (!action && req.method === 'PUT')) {
+        const cfg = collectMcpServerConfigs(directory).find((item) => item.name === serverName);
+        if (!cfg) {
+          res.status(404).json({ error: `MCP server ${serverName} not found` });
+          return true;
+        }
+        if (cfg.policyDenied) {
+          res.status(403).json({ error: 'Blocked by policy' });
+          return true;
+        }
+        if (cfg.disabled) {
+          res.status(400).json({ error: 'MCP server is disabled' });
+          return true;
+        }
+        const probed = await this.probeAndStoreMcpStatus(this.mcpStatusKey(directory, serverName), cfg, directory);
+        this.deps.events.emit('mcp.status.changed', { server: serverName }, { directory });
+        if (probed.status === 'failed') {
+          res.status(502).json({ error: probed.error ?? 'Failed to connect to MCP server' });
+          return true;
+        }
+        res.status(204).end();
+        return true;
+      }
+      if (action === 'disconnect' || req.method === 'DELETE') {
+        const cfg = collectMcpServerConfigs(directory).find((item) => item.name === serverName);
+        if (!cfg) {
+          res.status(404).json({ error: `MCP server ${serverName} not found` });
+          return true;
+        }
+        this.writeMcpStatus(this.mcpStatusKey(directory, serverName), { status: 'disabled' });
       }
       this.deps.events.emit('mcp.status.changed', { server: serverName }, { directory });
       res.status(204).end();
@@ -522,22 +611,21 @@ export class PiResourcesHandler {
 
     if (req.method === 'POST' && pathname === '/api/experimental/fs/write') {
       const body = isRecord(req.body) ? req.body : {};
-      const rel = asNonEmptyString(body.path);
-      const content = isString(body.content) ? body.content : '';
+      const rel = asNonEmptyString(body.path) ?? asNonEmptyString(req.query?.path);
       if (!rel) {
         res.status(400).json({ error: 'path is required' });
         return true;
       }
       const target = this.resolveSafePath(directory, rel);
       fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, content, 'utf8');
-      this.deps.events.emit('filesystem.changed', { path: target }, { directory });
+      if (Buffer.isBuffer(req.body)) {
+        fs.writeFileSync(target, req.body);
+      } else {
+        const content = isString(body.content) ? body.content : '';
+        fs.writeFileSync(target, content, 'utf8');
+      }
+      this.deps.events.emit('filesystem.changed', { file: target }, { directory });
       res.json({ location, data: { path: target } });
-      return true;
-    }
-
-    if ((req.method === 'POST' || req.method === 'DELETE') && pathname === '/api/experimental/fs/watch') {
-      res.status(204).end();
       return true;
     }
 
@@ -571,167 +659,114 @@ export class PiResourcesHandler {
     }
 
     if (req.method === 'GET' && pathname === '/api/vcs/status') {
-      const raw = (await this.runGit(directory, ['status', '--porcelain'])) ?? '';
+      const [raw, numstat] = await Promise.all([
+        this.runGit(directory, ['status', '--porcelain']),
+        this.runGit(directory, ['diff', 'HEAD', '-M', '--numstat']),
+      ]);
+      const counts = new Map<string, { additions: number; deletions: number }>();
+      for (const line of (numstat ?? '').split('\n')) {
+        const [addStr, delStr, rawFile] = line.split('\t');
+        if (!rawFile) continue;
+        const file = rawFile.includes(' => ')
+          ? rawFile.replace(/\{[^{}]* => ([^{}]*)\}/, '$1').split(' => ').pop() ?? rawFile
+          : rawFile;
+        counts.set(file, {
+          additions: Number.parseInt(addStr ?? '0', 10) || 0,
+          deletions: Number.parseInt(delStr ?? '0', 10) || 0,
+        });
+      }
       const files: JsonObject[] = [];
-      for (const line of raw.split('\n')) {
+      for (const line of (raw ?? '').split('\n')) {
         if (!line.trim()) continue;
         const code = line.slice(0, 2);
-        const file = line.slice(3).trim();
+        const file = line.slice(3).trim().split(' -> ').pop() ?? '';
+        if (!file) continue;
         const status = code.includes('D') ? 'deleted' : (code.includes('A') || code.includes('?') ? 'added' : 'modified');
-        files.push({ file, additions: 0, deletions: 0, status });
+        let additions = counts.get(file)?.additions ?? 0;
+        const deletions = counts.get(file)?.deletions ?? 0;
+        if (code.includes('?')) {
+          try {
+            const content = fs.readFileSync(path.resolve(directory, file), 'utf8');
+            additions = content.length === 0 ? 0 : content.split('\n').length - (content.endsWith('\n') ? 1 : 0);
+          } catch {
+            additions = 0;
+          }
+        }
+        files.push({ file, additions, deletions, status });
       }
       res.json({ location, data: files });
       return true;
     }
 
     if (req.method === 'GET' && pathname === '/api/vcs/diff') {
-      const raw = (await this.runGit(directory, ['diff', '--numstat'])) ?? '';
+      const mode = asNonEmptyString(req.query?.mode) ?? 'working';
+      const base = asNonEmptyString(req.query?.base) ?? undefined;
+      const contextRaw = req.query?.context;
+      const context = isString(contextRaw) ? Number.parseInt(contextRaw, 10) : undefined;
+      const contextArgs = context !== undefined && Number.isFinite(context) && context >= 0
+        ? [`--unified=${Math.floor(context)}`]
+        : [];
+      const range = mode === 'committed'
+        ? ['HEAD~1', 'HEAD']
+        : mode === 'branch' && base
+          ? [`${base}...HEAD`]
+          : ['HEAD'];
+      const [raw, nameStatus, fullPatch] = await Promise.all([
+        this.runGit(directory, ['diff', '-M', '--numstat', ...range]),
+        this.runGit(directory, ['diff', '-M', '--name-status', ...range]),
+        this.runGit(directory, ['diff', '-M', ...contextArgs, ...range]),
+      ]);
+      const patchByFile = splitGitPatch(fullPatch ?? '');
+      const statusByFile = new Map<string, string>();
+      for (const line of (nameStatus ?? '').split('\n')) {
+        if (!line.trim()) continue;
+        const parts = line.split('\t');
+        const file = parts.length > 2 ? parts[2] : parts[1];
+        if (!file) continue;
+        statusByFile.set(file, parts[0]?.startsWith('A') ? 'added' : parts[0]?.startsWith('D') ? 'deleted' : 'modified');
+      }
       const diffs: JsonObject[] = [];
-      for (const line of raw.split('\n')) {
+      for (const line of (raw ?? '').split('\n')) {
         const trimmed = line.trim();
         if (!trimmed) continue;
-        const [addStr, delStr, file] = trimmed.split('\t');
-        if (!file) continue;
-        const patch = (await this.runGit(directory, ['diff', '--', file])) ?? '';
+        const [addStr, delStr, rawFile] = trimmed.split('\t');
+        if (!rawFile) continue;
+        const file = rawFile.includes(' => ')
+          ? rawFile.replace(/\{[^{}]* => ([^{}]*)\}/, '$1').split(' => ').pop() ?? rawFile
+          : rawFile;
         diffs.push({
           file,
-          patch,
+          patch: patchByFile.get(file) ?? '',
           additions: Number.parseInt(addStr ?? '0', 10) || 0,
           deletions: Number.parseInt(delStr ?? '0', 10) || 0,
-          status: 'modified',
+          status: statusByFile.get(file) ?? 'modified',
         });
+      }
+      if (mode === 'working' && req.query?.untracked) {
+        const untrackedRaw = (await this.runGit(directory, ['ls-files', '--others', '--exclude-standard'])) ?? '';
+        for (const file of untrackedRaw.split('\n').map((l) => l.trim()).filter(Boolean)) {
+          const patch = await execFileAsync('git', ['diff', '--no-index', ...contextArgs, '--', '/dev/null', file], { cwd: directory, maxBuffer: 64 * 1024 * 1024 })
+            .then(({ stdout }) => stdout)
+            .catch((error: { stdout?: string }) => error.stdout ?? '');
+          diffs.push({
+            file,
+            patch,
+            additions: patch.split('\n').filter((l) => l.startsWith('+') && !l.startsWith('+++')).length,
+            deletions: 0,
+            status: 'added',
+          });
+        }
       }
       res.json({ location, data: diffs });
       return true;
     }
 
-    if (pathname === '/api/shell') {
-      if (req.method === 'GET') {
-        const items = Array.from(this.shellJobs.values()).map((j) => ({
-          id: j.id,
-          status: j.status,
-          command: j.command,
-          cwd: j.cwd,
-          shell: j.shell,
-          file: j.file,
-          pid: j.pid,
-          exit: j.exit,
-          signal: j.signal,
-          metadata: {},
-          time: j.time,
-        }));
-        res.json({ location, data: items });
-        return true;
-      }
-      if (req.method === 'POST') {
-        const body = isRecord(req.body) ? req.body : {};
-        const command = asNonEmptyString(body.command);
-        if (!command) {
-          res.status(400).json({ error: 'command is required' });
-          return true;
-        }
-        const id = nextEngineId('sh');
-        const shellBin = process.env.SHELL || '/bin/bash';
-        const child = spawn(shellBin, ['-lc', command], { cwd: directory, stdio: ['ignore', 'pipe', 'pipe'] });
-        const job: ShellJob = {
-          id,
-          status: 'running',
-          command,
-          cwd: directory,
-          shell: shellBin,
-          file: '',
-          pid: child.pid,
-          output: '',
-          time: { started: Date.now() },
-          child,
-        };
-        child.stdout?.on('data', (chunk: Buffer) => {
-          job.output += chunk.toString('utf8');
-        });
-        child.stderr?.on('data', (chunk: Buffer) => {
-          job.output += chunk.toString('utf8');
-        });
-        child.on('exit', (code, sig) => {
-          if (job.status === 'running') {
-            job.status = 'exited';
-          }
-          if (code !== null) job.exit = code;
-          if (sig) job.signal = sig;
-          job.time.completed = Date.now();
-          this.deps.events.emit('shell.exited', { id, status: job.status, exit: job.exit }, { directory });
-        });
-        this.shellJobs.set(id, job);
-        const info = {
-          id: job.id,
-          status: job.status,
-          command: job.command,
-          cwd: job.cwd,
-          shell: job.shell,
-          file: job.file,
-          pid: job.pid,
-          metadata: {},
-          time: job.time,
-        };
-        this.deps.events.emit('shell.created', { info }, { directory });
-        res.json({ location, data: info });
-        return true;
-      }
-    }
-
-    const shellOutputMatch = pathname.match(/^\/api\/shell\/([^/]+)\/output$/);
-    if (req.method === 'GET' && shellOutputMatch) {
-      const job = this.shellJobs.get(decodeURIComponent(shellOutputMatch[1] ?? ''));
-      if (!job) {
-        res.status(404).json({ error: 'Shell job not found' });
-        return true;
-      }
-      res.json({
-        location,
-        data: {
-          output: job.output,
-          cursor: job.output.length,
-          size: job.output.length,
-          truncated: false,
-        },
-      });
+    if (this.fileWatch.handleRequest(req, res, pathname, directory)) {
       return true;
     }
 
-    const shellIdMatch = pathname.match(/^\/api\/shell\/([^/]+)$/);
-    if (shellIdMatch) {
-      const id = decodeURIComponent(shellIdMatch[1] ?? '');
-      const job = this.shellJobs.get(id);
-      if (!job) {
-        res.status(404).json({ error: 'Shell job not found' });
-        return true;
-      }
-      if (req.method === 'GET') {
-        res.json({
-          location,
-          data: {
-            id: job.id,
-            status: job.status,
-            command: job.command,
-            cwd: job.cwd,
-            shell: job.shell,
-            file: job.file,
-            pid: job.pid,
-            exit: job.exit,
-            signal: job.signal,
-            metadata: {},
-            time: job.time,
-          },
-        });
-        return true;
-      }
-      if (req.method === 'DELETE') {
-        job.status = 'killed';
-        job.child?.kill('SIGTERM');
-        this.shellJobs.delete(id);
-        this.deps.events.emit('shell.deleted', { id }, { directory });
-        res.status(204).end();
-        return true;
-      }
+    if (this.deps.shellJobs.handleRequest(req, res, pathname, directory, location)) {
+      return true;
     }
 
     if (req.method === 'GET' && pathname === '/api/websearch/provider') {
@@ -749,24 +784,11 @@ export class PiResourcesHandler {
       return true;
     }
 
-    if (req.method === 'GET' && pathname === '/api/experimental/job') {
-      res.json({ location, data: [] });
-      return true;
-    }
-
-    const jobCancelMatch = pathname.match(/^\/api\/experimental\/job\/([^/]+)\/cancel$/);
-    if (req.method === 'POST' && jobCancelMatch) {
-      res.status(204).end();
-      return true;
-    }
-
     return false;
   }
 
   dispose(): void {
-    for (const job of this.shellJobs.values()) {
-      job.child?.kill('SIGTERM');
-    }
-    this.shellJobs.clear();
+    this.fileWatch.dispose();
+    this.deps.shellJobs.dispose();
   }
 }

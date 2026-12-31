@@ -234,7 +234,7 @@ const sourcesOf = (state) => () => ({
 });
 
 const settle = async () => {
-  for (let round = 0; round < 20; round += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+  for (let round = 0; round < 60; round += 1) await new Promise((resolve) => setTimeout(resolve, 5));
 };
 
 describe('readDispatchOutcome', () => {

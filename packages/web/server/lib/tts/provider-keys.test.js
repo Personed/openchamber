@@ -192,7 +192,10 @@ describe('OpenCode providers that have a key', () => {
       { id: 'stored', name: 'Stored', keyId: expect.any(String), matches: true, approved: false },
       { id: 'other', name: 'Other', keyId: expect.any(String), matches: false, approved: true },
     ]);
-    expect(JSON.stringify(described)).not.toContain('sk-');
+    // The keys themselves, not their prefix: a keyId is base64url and can
+    // contain the substring 'sk-' by chance.
+    expect(JSON.stringify(described)).not.toContain('sk-stored');
+    expect(JSON.stringify(described)).not.toContain('sk-other');
     expect(await describeKeyProviders(undefined)).toEqual([
       expect.objectContaining({ id: 'stored', matches: false, approved: false }),
       expect.objectContaining({ id: 'other', matches: false, approved: false }),

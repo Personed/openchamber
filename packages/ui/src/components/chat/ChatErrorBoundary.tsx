@@ -79,14 +79,18 @@ export class ChatErrorBoundaryView extends React.Component<ChatErrorBoundaryView
                 </div>
               )}
 
-              {this.state.error && (
-                <details className="text-xs font-mono bg-muted p-3 rounded">
-                  <DisclosureSummary className="text-muted-foreground transition-colors hover:text-foreground focus-visible:text-foreground">{this.props.texts.detailsSummary}</DisclosureSummary>
-                  <pre className="mt-2 max-h-48 overflow-auto">
-                    {this.state.error.toString()}
-                  </pre>
-                </details>
-              )}
+              {this.state.error && (() => {
+                const stack = this.state.errorInfo?.componentStack?.trim();
+                return (
+                  <details className="text-xs font-mono bg-muted p-3 rounded">
+                    <DisclosureSummary className="text-muted-foreground transition-colors hover:text-foreground focus-visible:text-foreground">{this.props.texts.detailsSummary}</DisclosureSummary>
+                    <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap">
+                      {this.state.error.toString()}
+                      {stack ? `\n${stack}` : ''}
+                    </pre>
+                  </details>
+                );
+              })()}
 
               <div className="flex gap-2">
                 <Button onClick={this.handleReset} variant="outline" className="flex-1">

@@ -464,7 +464,12 @@ describe('PiSessionRuntime, events, tool mapping, and resource endpoints', () =>
         headers,
         body: JSON.stringify({ messageID: 'nonexistent-msg' }),
       });
-      expect([204, 404]).toContain(revertRes.status);
+      expect(revertRes.status).toBe(200);
+      expect((await parseJsonObject(revertRes)).data).toEqual({
+        messageID: 'nonexistent-msg',
+        partID: 'openchamber:conversation-revert:v1',
+        files: [],
+      });
 
       const unrevertRes = await fetch(`${engine.url}/api/session/${sessionID}/revert`, {
         method: 'DELETE',

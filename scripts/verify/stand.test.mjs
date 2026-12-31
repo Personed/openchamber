@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { PassThrough, Writable } from "node:stream"
 import { test } from "node:test"
 
-import { closeStandLog, deleteSavedDrafts, gitIn, parseStandSessions, readStandSessions, resetProject, resetWorktrees } from "./stand.mjs"
+import { closeStandLog, deleteSavedDrafts, deleteStandSession, gitIn, parseStandSessions, readStandSessions, resetProject, resetWorktrees } from "./stand.mjs"
 import { runStep } from "./steps.mjs"
 
 const projectAt = (root) => {
@@ -160,6 +160,46 @@ test("reset refuses a repeated continuation cursor", async (t) => {
 test("reset refuses an empty page that claims a continuation", async (t) => {
   t.mock.method(globalThis, "fetch", async () => Response.json({ data: [], cursor: { next: "more" } }))
   await assert.rejects(readStandSessions("http://stand"), /did not advance/)
+})
+
+test("reset retries a session delete the gateway timed out, and accepts the 404 after it landed", async () => {
+  const answers = [
+    new Response(null, { status: 504 }),
+    new Response(null, { status: 404 }),
+  ]
+  let calls = 0
+  await deleteStandSession("http://stand", { id: "ses_1", directory: "/stand/project" }, {
+    fetchImpl: async () => answers[calls++],
+    delayMs: 1,
+  })
+  assert.equal(calls, 2)
+})
+
+test("reset bounds each delete attempt and gives up after the retries", async () => {
+  let calls = 0
+  await assert.rejects(deleteStandSession("http://stand", { id: "ses_1", directory: "/stand/project" }, {
+    fetchImpl: async (url, options) => {
+      calls += 1
+      assert.equal(options.method, "DELETE")
+      assert.ok(options.signal instanceof AbortSignal)
+      return new Response(null, { status: 504 })
+    },
+    attempts: 3,
+    delayMs: 1,
+  }), /Deleting session ses_1 answered 504/)
+  assert.equal(calls, 3)
+})
+
+test("reset does not retry a delete the server refused outright", async () => {
+  let calls = 0
+  await assert.rejects(deleteStandSession("http://stand", { id: "ses_1", directory: "/stand/project" }, {
+    fetchImpl: async () => {
+      calls += 1
+      return new Response(null, { status: 403 })
+    },
+    delayMs: 1,
+  }), /answered 403/)
+  assert.equal(calls, 1)
 })
 
 test("shutdown bounds a descendant's open log pipe and flushes buffered output", async (t) => {

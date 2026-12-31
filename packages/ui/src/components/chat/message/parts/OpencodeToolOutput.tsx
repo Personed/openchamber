@@ -38,7 +38,7 @@ const WorktreesBody: React.FC<{ data: ResultOf<'worktree_list'> }> = ({ data }) 
                     <FolderRow
                         key={worktree.directory}
                         directory={worktree.directory}
-                        secondary={worktree.type === 'root' ? t('chat.toolPart.opencode.worktree.root') : undefined}
+                        secondary={worktree.type === 'root' ? `${t('chat.toolPart.opencode.worktree.root')} · ${worktree.directory}` : undefined}
                     />
                 ))}
             </List>

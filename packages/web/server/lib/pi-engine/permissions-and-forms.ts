@@ -14,6 +14,17 @@ import {
   type PiToolExecutor,
 } from './contracts.js';
 import type { PiEventHub } from './events.js';
+import { buildQuestionAnswer } from './question-answer.js';
+import {
+  extractToolResource,
+  normalizeToolAction,
+  permissionRejectionReason,
+  readConfiguredPermissionRules,
+  resourceMatchesPattern,
+  wildcardMatch,
+} from './permission-rules.js';
+
+export { permissionRejectionReason } from './permission-rules.js';
 
 export interface SavedPermissionRule {
   id: string;
@@ -57,37 +68,6 @@ interface CustomToolSpec {
   parameters: JsonObject;
   executor: PiToolExecutor;
 }
-
-const normalizeToolAction = (toolName: string): string => {
-  if (toolName === 'bash') return 'shell';
-  if (toolName === 'write' || toolName === 'patch') return 'edit';
-  if (toolName === 'find') return 'glob';
-  return toolName;
-};
-
-const extractToolResource = (toolName: string, input: JsonObject): string => {
-  if (toolName === 'bash' || toolName === 'shell') {
-    return asNonEmptyString(input.command) ?? '*';
-  }
-  const filePath = asNonEmptyString(input.path ?? input.filePath ?? input.file);
-  if (filePath) return filePath;
-  const pattern = asNonEmptyString(input.pattern);
-  if (pattern) return pattern;
-  const action = asNonEmptyString(input.action);
-  if (action) return action;
-  return '*';
-};
-
-const wildcardMatch = (pattern: string, value: string): boolean => {
-  if (pattern === '*' || pattern === '**') return true;
-  const escaped = pattern
-    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-    .replace(/\*\*/g, '__PI_GLOBSTAR__')
-    .replace(/\*/g, '[^/]*')
-    .replace(/__PI_GLOBSTAR__/g, '.*')
-    .replace(/\?/g, '.');
-  return new RegExp(`^${escaped}$`).test(value);
-};
 
 export class PiPermissionsAndForms {
   private readonly storeFile: string;
@@ -148,14 +128,19 @@ export class PiPermissionsAndForms {
   ): 'allow' | 'deny' | 'ask' {
     const projectID = projectIdForDirectory(directory);
     let effect: 'allow' | 'deny' | 'ask' = 'allow';
+    for (const rule of readConfiguredPermissionRules(directory)) {
+      if (wildcardMatch(rule.action, action) && resourceMatchesPattern(rule.resource, resource, directory)) {
+        effect = rule.effect;
+      }
+    }
     for (const rule of sessionRules) {
-      if (wildcardMatch(rule.action, action) && wildcardMatch(rule.resource, resource)) {
+      if (wildcardMatch(rule.action, action) && resourceMatchesPattern(rule.resource, resource, directory)) {
         effect = rule.effect;
       }
     }
     for (const rule of this.savedRules.values()) {
       if (rule.projectID !== projectID) continue;
-      if (wildcardMatch(rule.action, action) && wildcardMatch(rule.resource, resource)) {
+      if (wildcardMatch(rule.action, action) && resourceMatchesPattern(rule.resource, resource, directory)) {
         effect = rule.effect;
       }
     }
@@ -166,8 +151,22 @@ export class PiPermissionsAndForms {
     sessionID: string,
     directory: string,
     getRules: () => ReadonlyArray<PermissionRule>,
+    getSystemInstructions?: () => string | null,
+    getPermissionMode?: () => string | undefined,
   ): ExtensionFactory {
     return (api: ExtensionAPI) => {
+      api.on('before_provider_headers', (event) => {
+        event.headers['x-opencode-session-id'] = sessionID;
+      });
+
+      if (getSystemInstructions) {
+        api.on('before_agent_start', (event) => {
+          const extra = getSystemInstructions();
+          if (!extra) return undefined;
+          return { systemPrompt: `${event.systemPrompt}\n\n${extra}` };
+        });
+      }
+
       api.on('tool_call', async (event) => {
         const inputObj = toJsonObject(event.input);
         const action = normalizeToolAction(event.toolName);
@@ -175,8 +174,9 @@ export class PiPermissionsAndForms {
         const decision = this.evaluatePermission(action, resource, directory, getRules());
         if (decision === 'allow') return undefined;
         if (decision === 'deny') {
-          return { block: true, reason: `Permission denied for ${action} (${resource})` };
+          return { block: true, reason: permissionRejectionReason(`Permission denied for ${action} (${resource})`) };
         }
+        if (getPermissionMode?.() === 'auto') return undefined;
 
         const requestID = nextEngineId('perm');
         const asked = await new Promise<{ allowed: boolean; reason?: string | undefined }>((resolve) => {
@@ -208,7 +208,10 @@ export class PiPermissionsAndForms {
         });
 
         if (!asked.allowed) {
-          return { block: true, reason: asked.reason ?? 'Permission rejected by user' };
+          if (asked.reason) {
+            return { block: true, reason: permissionRejectionReason(asked.reason) };
+          }
+          return { block: true, terminate: true, reason: permissionRejectionReason('Permission rejected by user') };
         }
         return undefined;
       });
@@ -239,7 +242,11 @@ export class PiPermissionsAndForms {
         label: string,
         description: string,
         parameters: JsonObject,
-        run: (toolCallId: string, params: JsonObject) => Promise<{ content: Array<{ type: 'text'; text: string }>; details: JsonObject }>,
+        run: (
+          toolCallId: string,
+          params: JsonObject,
+          onProgress: (metadata: JsonObject) => void,
+        ) => Promise<{ content: Array<{ type: 'text'; text: string }>; details: JsonObject }>,
       ) => {
         const schemaParam: Parameters<ExtensionAPI['registerTool']>[0]['parameters'] = JSON.parse(
           JSON.stringify(parameters),
@@ -249,7 +256,11 @@ export class PiPermissionsAndForms {
           label,
           description,
           parameters: schemaParam,
-          execute: async (toolCallId, params) => run(toolCallId, toJsonObject(params)),
+          execute: async (toolCallId, params, _signal, onUpdate) => run(
+            toolCallId,
+            toJsonObject(params),
+            (metadata) => onUpdate?.({ content: [{ type: 'text', text: '' }], details: metadata }),
+          ),
         };
         api.registerTool(toolDef);
       };
@@ -263,6 +274,7 @@ export class PiPermissionsAndForms {
           const title = asNonEmptyString(params.title) ?? 'Question';
           const rawQuestions = Array.isArray(params.questions) ? params.questions : [];
           const fields: JsonObject[] = [];
+          const questionTexts: string[] = [];
           for (let idx = 0; idx < rawQuestions.length; idx++) {
             const q = rawQuestions[idx];
             if (!isRecord(q)) continue;
@@ -291,16 +303,19 @@ export class PiPermissionsAndForms {
             if (desc) field.description = desc;
             if (options.length > 0) field.options = options;
             fields.push(field);
+            questionTexts.push(asNonEmptyString(q.question ?? q.title ?? q.header) ?? key);
           }
 
           if (fields.length === 0) {
             fields.push({ key: 'answer', type: 'string', title });
+            questionTexts.push(title);
           }
 
           const answer = await this.createAndAwaitForm(sessionID, directory, title, fields, { callID: toolCallId });
+          const built = buildQuestionAnswer(fields, questionTexts, answer);
           return {
-            content: [{ type: 'text', text: JSON.stringify(answer) }],
-            details: answer,
+            content: [{ type: 'text', text: built.text }],
+            details: built.details,
           };
         },
       );
@@ -311,16 +326,22 @@ export class PiPermissionsAndForms {
           custom.label,
           custom.description,
           custom.parameters,
-          async (toolCallId, params) => {
+          async (toolCallId, params, onProgress) => {
             const result = await custom.executor(params, {
               sessionID,
               directory,
               callID: toolCallId,
+              onProgress,
             });
-            const text = isString(result) ? result : JSON.stringify(result);
+            const text = isString(result)
+              ? result
+              : (isRecord(result) && isString(result.output) ? result.output : JSON.stringify(result));
+            const details = isRecord(result)
+              ? (isRecord(result.metadata) ? toJsonObject(result.metadata) : toJsonObject(result))
+              : { result };
             return {
               content: [{ type: 'text', text }],
-              details: isRecord(result) ? toJsonObject(result) : { result },
+              details,
             };
           },
         );
@@ -427,7 +448,7 @@ export class PiPermissionsAndForms {
     );
     entry.resolve({
       allowed: decision !== 'reject',
-      reason: decision === 'reject' ? (message ?? 'Rejected by user') : undefined,
+      reason: decision === 'reject' ? message : undefined,
     });
     return true;
   }
@@ -451,9 +472,10 @@ export class PiPermissionsAndForms {
     const form = this.forms.get(formID);
     if (!form || form.sessionID !== sessionID) return false;
     if (form.state.status === 'pending') {
-      form.state = { status: 'cancelled', message };
+      const cancelMsg = message ?? 'The user dismissed this question';
+      form.state = { status: 'cancelled', message: cancelMsg };
       this.events.emit('form.cancelled', { id: formID, sessionID }, { directory: form.directory });
-      form.reject?.(new Error(message ?? 'Form cancelled'));
+      form.reject?.(new Error(cancelMsg));
       form.resolve = undefined;
       form.reject = undefined;
     }
@@ -588,12 +610,13 @@ export class PiPermissionsAndForms {
       const sessionID = decodeURIComponent(sessionPermReplyMatch[1] ?? '');
       const requestID = decodeURIComponent(sessionPermReplyMatch[2] ?? '');
       const body = isRecord(req.body) ? req.body : {};
-      const decision = body.decision;
+      const decision = body.decision ?? body.reply;
       if (decision !== 'once' && decision !== 'always' && decision !== 'reject') {
         res.status(400).json({ error: 'decision must be once, always, or reject' });
         return true;
       }
-      const ok = this.replyPermission(sessionID, requestID, decision, asNonEmptyString(body.message) ?? undefined);
+      const note = asNonEmptyString(body.message) ?? asNonEmptyString(body.reason) ?? undefined;
+      const ok = this.replyPermission(sessionID, requestID, decision, note);
       if (!ok) {
         res.status(404).json({ error: 'Permission request not found' });
         return true;
@@ -603,7 +626,9 @@ export class PiPermissionsAndForms {
     }
 
     if (req.method === 'GET' && pathname === '/api/form') {
-      const items = Array.from(this.forms.values()).map((form) => this.toWireFormInfo(form));
+      const items = Array.from(this.forms.values())
+        .filter((form) => form.state.status === 'pending')
+        .map((form) => this.toWireFormInfo(form));
       res.json({ location, data: items });
       return true;
     }
@@ -613,7 +638,7 @@ export class PiPermissionsAndForms {
       const sessionID = decodeURIComponent(sessionFormListMatch[1] ?? '');
       if (req.method === 'GET') {
         const items = Array.from(this.forms.values())
-          .filter((form) => form.sessionID === sessionID)
+          .filter((form) => form.sessionID === sessionID && form.state.status === 'pending')
           .map((form) => this.toWireFormInfo(form));
         res.json({ location, data: items });
         return true;
@@ -657,7 +682,8 @@ export class PiPermissionsAndForms {
     if (req.method === 'POST' && sessionFormCancelMatch) {
       const sessionID = decodeURIComponent(sessionFormCancelMatch[1] ?? '');
       const formID = decodeURIComponent(sessionFormCancelMatch[2] ?? '');
-      if (!this.cancelForm(sessionID, formID)) {
+      const body = isRecord(req.body) ? req.body : {};
+      if (!this.cancelForm(sessionID, formID, asNonEmptyString(body.message) ?? undefined)) {
         res.status(404).json({ error: 'Form not found' });
         return true;
       }
@@ -679,7 +705,8 @@ export class PiPermissionsAndForms {
         return true;
       }
       if (req.method === 'DELETE') {
-        if (!this.cancelForm(sessionID, formID)) {
+        const body = isRecord(req.body) ? req.body : {};
+        if (!this.cancelForm(sessionID, formID, asNonEmptyString(body.message) ?? undefined)) {
           res.status(404).json({ error: 'Form not found' });
           return true;
         }
