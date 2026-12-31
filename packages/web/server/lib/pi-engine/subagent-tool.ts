@@ -2,6 +2,7 @@ import type { CreateAgentSessionOptions } from '@earendil-works/pi-coding-agent'
 import { asNonEmptyString, isRecord, isString } from '../shared/object-guards.js';
 import { parseModelSelection } from '../opencode/config-v2.js';
 import { toJsonObject, type SessionRecord } from './contracts.js';
+import { resolveAgent } from './agents.js';
 import type { PiSessionRuntime } from './session-runtime.js';
 
 type CustomToolEntry = NonNullable<CreateAgentSessionOptions['customTools']>[number];
@@ -92,7 +93,7 @@ export const createSubagentRunner = (
       createInput.model = parsedModel.variant
         ? { providerID: parsedModel.providerID, id: parsedModel.modelID, variant: parsedModel.variant }
         : { providerID: parsedModel.providerID, id: parsedModel.modelID };
-    } else if (parent?.model) {
+    } else if (parent?.model && !resolveAgent(options.directory, createInput.agent ?? 'general').model) {
       createInput.model = { ...parent.model };
     }
     if (parent?.permissions) {

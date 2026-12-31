@@ -27,6 +27,43 @@ const isGitRepo = async (directory: string): Promise<boolean> => {
   }
 };
 
+const IGNORED_SNAPSHOT_EXCLUDES = [
+  'node_modules', '.git', '.next', '.nuxt', '.cache', '.venv', '__pycache__',
+  'target', 'coverage', '.turbo', '.parcel-cache',
+];
+const IGNORED_SNAPSHOT_MAX_FILES = 2_000;
+const IGNORED_SNAPSHOT_MAX_FILE_BYTES = 5 * 1024 * 1024;
+const IGNORED_SNAPSHOT_MAX_TOTAL_BYTES = 50 * 1024 * 1024;
+
+export const listIgnoredSnapshotFiles = async (directory: string): Promise<string[]> => {
+  try {
+    const excludes = IGNORED_SNAPSHOT_EXCLUDES.map((dir) => `:(exclude)**/${dir}/**`);
+    const { stdout } = await execFileAsync(
+      'git',
+      ['ls-files', '--others', '--ignored', '--exclude-standard', '-z', '--', '.', ...excludes],
+      { cwd: directory, maxBuffer: 64 * 1024 * 1024 },
+    );
+    const files: string[] = [];
+    let total = 0;
+    for (const rel of stdout.split('\0')) {
+      if (!rel || files.length >= IGNORED_SNAPSHOT_MAX_FILES) continue;
+      if (rel.split('/').some((segment) => IGNORED_SNAPSHOT_EXCLUDES.includes(segment))) continue;
+      try {
+        const stat = fs.lstatSync(path.resolve(directory, rel));
+        if (!stat.isFile() || stat.size > IGNORED_SNAPSHOT_MAX_FILE_BYTES) continue;
+        total += stat.size;
+        if (total > IGNORED_SNAPSHOT_MAX_TOTAL_BYTES) break;
+        files.push(rel);
+      } catch {
+        continue;
+      }
+    }
+    return files;
+  } catch {
+    return [];
+  }
+};
+
 export const captureGitTree = async (directory: string): Promise<string | null> => {
   if (!(await isGitRepo(directory))) return null;
   const tmpIdx = path.join(os.tmpdir(), `oc-snap-${crypto.randomUUID()}`);
@@ -34,6 +71,14 @@ export const captureGitTree = async (directory: string): Promise<string | null> 
   try {
     await execFileAsync('git', ['read-tree', 'HEAD'], { cwd: directory, env }).catch(() => {});
     await execFileAsync('git', ['add', '-A'], { cwd: directory, env });
+    const ignored = await listIgnoredSnapshotFiles(directory);
+    for (let i = 0; i < ignored.length; i += 200) {
+      await execFileAsync(
+        'git',
+        ['add', '-f', '--', ...ignored.slice(i, i + 200)],
+        { cwd: directory, env },
+      ).catch(() => {});
+    }
     const { stdout } = await execFileAsync('git', ['write-tree'], { cwd: directory, env });
     const sha = stdout.trim();
     return sha.length >= 40 ? sha : null;

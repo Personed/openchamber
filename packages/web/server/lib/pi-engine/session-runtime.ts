@@ -24,7 +24,8 @@ import { handleSessionHttpRequest } from './session-routes.js';
 import type { ShellJobsRuntime } from './shell-jobs.js';
 import { captureGitTree, finalizeStepSnapshot, snapshotsEnabled } from './snapshots.js';
 import { changeConversationRevert, clearSessionRevert, commitSessionRevert, stageSessionRevert, type ConversationRevertResult, type SessionRevertContext } from './session-revert.js';
-import { buildPromptPayload, computeSessionStats, formatProjectedTranscript, listSessionProjects, loadSessionIndex, persistSessionIndex } from './session-store.js';
+import { buildPromptPayload, computeSessionStats, formatProjectedTranscript, listSessionProjects, loadSessionIndex, persistSessionIndex, type SessionStatsQuery } from './session-store.js';
+import { autoShareEnabled, materializeGitReferences, sessionSystemInstructions } from './config-parity.js';
 import { deliverSubagentReport, type SubagentToolRunner } from './subagent-tool.js';
 import { loadOpenCodePlugins } from './plugins.js';
 import {
@@ -36,9 +37,11 @@ import {
   runPiSessionShell,
   type SessionOperationDependencies,
 } from './session-operations.js';
-import { createPiCompatTools } from './tool-compat.js';
+import { buildSessionCustomTools } from './tool-compat.js';
 import { abortSessionWithin } from './session-abort.js';
 import { SessionInstructions } from './session-instructions.js';
+import { applyAgentToolsToSession, resolveAgent, switchSessionAgent } from './agents.js';
+import { createPiMcpExtensionFactory, McpConnectionState } from './mcp-runtime.js';
 
 export interface InboxItem {
   id: string;
@@ -58,6 +61,7 @@ export interface LiveSessionEntry {
   disposePlugins?: (() => void) | undefined;
   busy: boolean;
   turnStartSnapshot?: string | undefined;
+  agentRemovedTools: Set<string>;
 }
 
 export interface SessionRuntimeDependencies {
@@ -69,6 +73,7 @@ export interface SessionRuntimeDependencies {
   blobStore: PiBlobStore;
   shellJobs?: ShellJobsRuntime | undefined;
   subagentRunner?: SubagentToolRunner | undefined;
+  mcpState?: McpConnectionState | undefined;
   inMemorySessions?: boolean | undefined;
   abortTimeoutMs?: number | undefined;
   onTurnFailed?: ((input: { sessionID: string; directory: string; providerID: string; modelID: string; errorMessage: string }) => Promise<SessionWireModelRef | null>) | undefined;
@@ -90,6 +95,7 @@ export class PiSessionRuntime {
     });
   });
   private readonly waitResolvers = new Map<string, Set<() => void>>();
+  private readonly fallbackMcpState = new McpConnectionState();
 
   constructor(deps: SessionRuntimeDependencies) {
     this.deps = deps;
@@ -173,6 +179,7 @@ export class PiSessionRuntime {
     const existing = this.live.get(record.id);
     if (existing) return existing;
 
+    void materializeGitReferences(record.directory, this.deps.agentDir).catch(() => {});
     const sessionManager = this.openSessionManager(record);
     const settingsManager = this.deps.inMemorySessions
       ? SettingsManager.inMemory({ compaction: { enabled: true }, retry: { enabled: true } })
@@ -182,13 +189,9 @@ export class PiSessionRuntime {
       record.id,
       record.directory,
       () => record.permissions ?? [],
-      () => {
-        const map = this.instructions.get(record.id);
-        if (!map || map.size === 0) return null;
-        const values = Array.from(map.values()).map((v) => v.trim()).filter(Boolean);
-        return values.length > 0 ? values.join('\n\n') : null;
-      },
+      () => sessionSystemInstructions(this.instructions.get(record.id), record.directory, this.deps.agentDir),
       () => { const p = record.metadata?.permissions; return isRecord(p) ? asNonEmptyString(p.mode) ?? undefined : undefined; },
+      () => resolveAgent(record.directory, record.agent),
     );
 
     const plugins = await loadOpenCodePlugins({
@@ -217,7 +220,7 @@ export class PiSessionRuntime {
       cwd: record.directory,
       agentDir: this.deps.agentDir,
       settingsManager,
-      extensionFactories: [extFactory, plugins.factory],
+      extensionFactories: [plugins.factory, createPiMcpExtensionFactory(() => record.directory, this.deps.mcpState ?? this.fallbackMcpState), extFactory],
     });
     await loader.reload();
 
@@ -240,17 +243,16 @@ export class PiSessionRuntime {
       resourceLoader: loader,
       sessionManager,
       settingsManager,
-      customTools: createPiCompatTools({
-        cwd: record.directory,
-        sessionID: record.id,
-        directory: record.directory,
-        shellJobs: this.deps.shellJobs,
-        subagentRunner: this.deps.subagentRunner,
-      }),
+      customTools: buildSessionCustomTools({
+        cwd: record.directory, sessionID: record.id, directory: record.directory,
+        shellJobs: this.deps.shellJobs, subagentRunner: this.deps.subagentRunner,
+        authPath: this.deps.models.authPath,
+      }, plugins),
     };
     if (model) createOpts.model = model;
 
     const { session } = await createAgentSession(createOpts);
+    await session.bindExtensions({ mode: 'print', onError: (error) => console.warn('[pi-engine] Extension error:', error instanceof Error ? error.message : String(error)) });
 
     const entry: LiveSessionEntry = {
       session,
@@ -258,7 +260,9 @@ export class PiSessionRuntime {
       unsubscribe: () => {},
       disposePlugins: plugins.dispose,
       busy: false,
+      agentRemovedTools: new Set(),
     };
+    applyAgentToolsToSession(entry, resolveAgent(record.directory, record.agent));
 
     entry.unsubscribe = this.deps.events.attachSession(session, {
       sessionID: record.id,
@@ -421,7 +425,7 @@ export class PiSessionRuntime {
   }
 
   private buildPromptPayload(record: SessionRecord, body: JsonObject) {
-    return buildPromptPayload(this.instructions.get(record.id), body);
+    return buildPromptPayload(body, { directory: record.directory, agentDir: this.deps.agentDir });
   }
 
   async switchModel(sessionID: string, modelRef: SessionWireModelRef): Promise<boolean> {
@@ -461,8 +465,16 @@ export class PiSessionRuntime {
     return listSessionProjects(this.deps.defaultDirectory, this.records);
   }
 
-  computeStats(): JsonObject {
-    return computeSessionStats(this.records, (record) => this.readSessionEntries(record));
+  computeStats(query: SessionStatsQuery = {}): JsonObject {
+    return computeSessionStats(this.records, (record) => this.readSessionEntries(record), query);
+  }
+
+  setShare(record: SessionRecord, share: SessionRecord['share']): void {
+    if (share) record.share = share;
+    else delete record.share;
+    record.time.updated = Date.now();
+    this.persistIndex();
+    this.deps.events.emit(share ? 'session.shared' : 'session.unshared', { sessionID: record.id, share: share ?? null }, { directory: record.directory, durableSessionID: record.id });
   }
 
   async createSession(input: {
@@ -480,7 +492,8 @@ export class PiSessionRuntime {
     if (existing) return existing;
 
     const resolvedDir = path.resolve(input.directory);
-    const defaultModel = input.model ?? await (async () => {
+    const agentModel = input.model ? undefined : resolveAgent(resolvedDir, input.agent ?? 'build').model;
+    const defaultModel = input.model ?? agentModel ?? await (async () => {
       const piModel = await this.deps.models.resolveDefaultPiModel();
       return piModel ? { providerID: piModel.provider, id: piModel.id } : undefined;
     })();
@@ -500,6 +513,7 @@ export class PiSessionRuntime {
     if (input.metadata) record.metadata = input.metadata;
     if (input.permissions) record.permissions = input.permissions;
 
+    if (autoShareEnabled(resolvedDir)) record.share = { id: nextEngineId('share'), mode: 'auto', time: now };
     this.records.set(id, record);
     this.persistIndex();
     this.deps.events.emit('session.created', toWireSessionCreatedEvent(record), {
@@ -573,15 +587,14 @@ export class PiSessionRuntime {
     movePiSession(this.operationDependencies(), record, nextDir);
   }
 
-  switchAgent(record: SessionRecord, agent: string): void {
-    const previous = record.agent;
-    record.agent = agent;
-    record.time.updated = Date.now();
-    this.persistIndex();
-    this.live.get(record.id)?.sessionManager.appendCustomEntry('openchamber-agent', { agent });
-    this.deps.events.emit('session.agent.selected', { sessionID: record.id, agent, previous }, {
-      directory: record.directory,
-      durableSessionID: record.id,
+  async switchAgent(record: SessionRecord, agent: string): Promise<void> {
+    await switchSessionAgent({
+      record,
+      agent,
+      live: this.live.get(record.id),
+      persistIndex: () => this.persistIndex(),
+      emitSelected: (previous) => this.deps.events.emit('session.agent.selected', { sessionID: record.id, agent, previous }, { directory: record.directory, durableSessionID: record.id }),
+      switchModel: async (model) => { await this.switchModel(record.id, model); },
     });
   }
 

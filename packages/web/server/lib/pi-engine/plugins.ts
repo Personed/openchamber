@@ -1,12 +1,20 @@
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { ExtensionAPI, ExtensionFactory } from '@earendil-works/pi-coding-agent';
+import type { CreateAgentSessionOptions, ExtensionAPI, ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import type { JsonObject } from '../shared/json-values.js';
 import { asNonEmptyString, isRecord, isString } from '../shared/object-guards.js';
 import { OPENCHAMBER_TOOL_FILES_KEY, toJsonObject, toJsonValue } from './contracts.js';
 import { captureProviderErrorBody, mapPiToolNameToWire, toolFilesFromDetails } from './events.js';
+import { discoverPlugins, resolvePluginOptions, type PluginDiscoveryOptions } from './plugin-discovery.js';
+import {
+  createPluginToolRegistry,
+  pluginToolsToCustomTools,
+  registerReturnedPluginTools,
+  type PluginToolDefinition,
+  type PluginToolEditor,
+} from './plugin-tools.js';
+
+export { discoverOpenCodePluginEntries } from './plugin-discovery.js';
 
 interface PluginContentPart {
   type: string;
@@ -55,9 +63,32 @@ interface PluginHttpEvent {
   response: Response;
 }
 
+interface PluginHttpRequestEvent {
+  kind: string;
+  sessionID: string;
+  providerID?: string;
+  request: Request;
+}
+
+interface PluginToolBeforeEvent {
+  tool: string;
+  input: JsonObject;
+  sessionID: string;
+  callID: string;
+}
+
+interface PluginPromptEvent {
+  sessionID: string;
+  text: string;
+  delivery?: string;
+}
+
 type ToolAfterHandler = (event: PluginToolAfterEvent) => Promise<void> | void;
+type ToolBeforeHandler = (event: PluginToolBeforeEvent) => Promise<void> | void;
 type ContextHandler = (event: PluginContextEvent) => Promise<void> | void;
 type HttpHandler = (event: PluginHttpEvent) => Promise<void> | void;
+type HttpRequestHandler = (event: PluginHttpRequestEvent) => Promise<void> | void;
+type PromptHandler = (event: PluginPromptEvent) => Promise<void> | void;
 
 interface PluginSyntheticInput {
   sessionID?: string;
@@ -71,14 +102,23 @@ interface PluginSyntheticInput {
 
 interface PluginContext {
   directory: string;
+  location: { directory: string };
   sessionID: string;
+  options: JsonObject;
   tool: {
-    hook: (name: 'execute.after', handler: ToolAfterHandler) => () => void;
+    hook: {
+      (name: 'execute.before', handler: ToolBeforeHandler): () => void;
+      (name: 'execute.after', handler: ToolAfterHandler): () => void;
+    };
+    transform: (transform: (tools: PluginToolEditor) => Promise<void> | void) => Promise<{ dispose: () => void }>;
+    reload: () => Promise<void>;
   };
   session: {
     hook: {
-      (name: 'context', handler: ContextHandler): () => void;
+      (name: 'context' | 'compaction' | 'generate', handler: ContextHandler): () => void;
+      (name: 'prompt', handler: PromptHandler): () => void;
       (name: 'http.response', handler: HttpHandler, options?: { providerID?: string }): () => void;
+      (name: 'http.request', handler: HttpRequestHandler, options?: { providerID?: string }): () => void;
     };
     get: (input: { sessionID?: string }) => Promise<{ location: { directory: string } }>;
     move: (input: { sessionID?: string; directory?: string }) => Promise<void>;
@@ -86,10 +126,21 @@ interface PluginContext {
   };
 }
 
-type PluginSetup = (ctx: PluginContext) => Promise<void> | void;
+type ReturnedHookLike = (input: JsonObject, output: JsonObject) => Promise<void> | void;
+type PluginSetupReturn = void | {
+  tool?: Record<string, Partial<PluginToolDefinition>> | undefined;
+  'tool.execute.before'?: ReturnedHookLike | undefined;
+  'tool.execute.after'?: ReturnedHookLike | undefined;
+};
+type PluginSetup = (ctx: PluginContext, options: JsonObject) => Promise<PluginSetupReturn> | PluginSetupReturn;
 
 interface HttpHook {
   handler: HttpHandler;
+  providerID?: string | undefined;
+}
+
+interface HttpRequestHook {
+  handler: HttpRequestHandler;
   providerID?: string | undefined;
 }
 
@@ -103,13 +154,19 @@ export interface OpenCodePluginCallbacks {
 export interface LoadedOpenCodePlugins {
   factory: ExtensionFactory;
   count: number;
+  tools: NonNullable<CreateAgentSessionOptions['customTools']>;
+  removedTools: string[];
+  failures: Array<{ plugin: string; error: string }>;
   dispose: () => void;
 }
 
 interface PluginHooks {
+  toolBefore: ToolBeforeHandler[];
   toolAfter: ToolAfterHandler[];
   context: ContextHandler[];
+  prompt: PromptHandler[];
   httpResponse: HttpHook[];
+  httpRequest: HttpRequestHook[];
 }
 
 interface PluginModule {
@@ -118,83 +175,6 @@ interface PluginModule {
   server?: unknown;
   plugin?: unknown;
 }
-
-const PLUGIN_EXTENSIONS = new Set(['.js', '.mjs', '.ts', '.mts']);
-
-const pluginSearchDirectories = (directory: string): string[] => {
-  const start = path.resolve(directory);
-  const home = path.resolve(os.homedir());
-  const chain: string[] = [];
-  let current = start;
-  for (;;) {
-    chain.push(current);
-    if (fs.existsSync(path.join(current, '.git')) || current === home) break;
-    const parent = path.dirname(current);
-    if (parent === current) break;
-    current = parent;
-    if (chain.length >= 8 && !start.startsWith(`${home}${path.sep}`)) break;
-  }
-  return chain.reverse();
-};
-
-const resolvePluginEntry = (candidate: string): string | null => {
-  try {
-    const stat = fs.statSync(candidate);
-    if (stat.isFile()) {
-      return PLUGIN_EXTENSIONS.has(path.extname(candidate)) ? candidate : null;
-    }
-    if (!stat.isDirectory()) return null;
-    for (const name of ['index.js', 'index.mjs', 'index.ts', 'index.mts']) {
-      const entry = path.join(candidate, name);
-      if (fs.existsSync(entry)) return entry;
-    }
-    const packagePath = path.join(candidate, 'package.json');
-    if (fs.existsSync(packagePath)) {
-      const parsed: unknown = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
-      if (isRecord(parsed)) {
-        const main = asNonEmptyString(parsed.module) ?? asNonEmptyString(parsed.main);
-        if (main) {
-          const entry = path.resolve(candidate, main);
-          if (fs.existsSync(entry)) return entry;
-        }
-      }
-    }
-  } catch {
-    return null;
-  }
-  return null;
-};
-
-export const discoverOpenCodePluginEntries = (directory: string): string[] => {
-  const entries: string[] = [];
-  const seen = new Set<string>();
-  for (const root of pluginSearchDirectories(directory)) {
-    for (const folder of ['plugins', 'plugin']) {
-      const pluginDir = path.join(root, '.opencode', folder);
-      let names: string[] = [];
-      try {
-        names = fs.readdirSync(pluginDir).sort();
-      } catch {
-        continue;
-      }
-      for (const name of names) {
-        const entry = resolvePluginEntry(path.join(pluginDir, name));
-        if (!entry) continue;
-        const real = (() => {
-          try {
-            return fs.realpathSync(entry);
-          } catch {
-            return entry;
-          }
-        })();
-        if (seen.has(real)) continue;
-        seen.add(real);
-        entries.push(entry);
-      }
-    }
-  }
-  return entries;
-};
 
 const importPluginModule = async (entry: string): Promise<PluginModule> => {
   const stat = fs.statSync(entry);
@@ -218,13 +198,14 @@ const pluginSetupFunction = (loaded: PluginModule): PluginSetup | null => {
   if (isPluginSetup(candidate)) return candidate;
   if (isRecord(candidate) && isPluginSetup(candidate.setup)) {
     const setup = candidate.setup;
-    return (ctx) => setup.call(candidate, ctx);
+    return (ctx, options) => setup.call(candidate, ctx, options);
   }
   return null;
 };
 
 interface HttpRegistryEntry {
   hooks: HttpHook[];
+  requestHooks: HttpRequestHook[];
   getProviderID: (sessionID: string) => string | undefined;
 }
 
@@ -250,8 +231,29 @@ const installHttpResponseHook = (): void => {
     if (!sessionID || !entry) {
       return baseFetch(input, init);
     }
-    const response = await baseFetch(input, init);
     const providerID = entry.getProviderID(sessionID);
+    let hookedRequest: Request | null = null;
+    if (entry.requestHooks.length > 0) {
+      const requestEvent: PluginHttpRequestEvent = {
+        kind: 'primary',
+        sessionID,
+        /* SAFETY: init is the fetch init this wrapper received. */
+        request: new Request(input, init as RequestInit),
+      };
+      if (providerID) requestEvent.providerID = providerID;
+      for (const hook of entry.requestHooks) {
+        if (hook.providerID && providerID && hook.providerID !== providerID) continue;
+        try {
+          await hook.handler(requestEvent);
+        } catch (error) {
+          console.warn('[pi-engine] OpenCode plugin http.request hook failed:', error);
+        }
+      }
+      hookedRequest = requestEvent.request;
+    }
+    const response = hookedRequest
+      ? await baseFetch(hookedRequest)
+      : await baseFetch(input, init);
     const event: PluginHttpEvent = {
       kind: 'primary',
       sessionID,
@@ -485,6 +487,53 @@ const createPluginExtensionFactory = (
     });
   }
 
+  if (hooks.toolBefore.length > 0) {
+    api.on('tool_call', async (event) => {
+      const pluginEvent: PluginToolBeforeEvent = {
+        tool: mapPiToolNameToWire(event.toolName),
+        input: toJsonObject(event.input),
+        sessionID,
+        callID: event.toolCallId,
+      };
+      for (const handler of hooks.toolBefore) {
+        try {
+          await handler(pluginEvent);
+        } catch (error) {
+          return {
+            block: true,
+            reason: error instanceof Error ? error.message : String(error),
+          };
+        }
+      }
+      /* SAFETY: Pi tool inputs are mutable records; plugin input replaces them in place. */
+      const target = event.input as Record<string, JsonObject[string]>;
+      for (const key of Object.keys(target)) {
+        if (!(key in pluginEvent.input)) delete target[key];
+      }
+      Object.assign(target, pluginEvent.input);
+      return undefined;
+    });
+  }
+
+  if (hooks.prompt.length > 0) {
+    api.on('input', async (event) => {
+      const pluginEvent: PluginPromptEvent = { sessionID, text: event.text };
+      if (event.streamingBehavior) {
+        pluginEvent.delivery = event.streamingBehavior === 'followUp' ? 'queue' : 'steer';
+      }
+      for (const handler of hooks.prompt) {
+        try {
+          await handler(pluginEvent);
+        } catch (error) {
+          console.warn('[pi-engine] OpenCode plugin prompt hook failed:', error);
+        }
+      }
+      return pluginEvent.text === event.text
+        ? undefined
+        : { action: 'transform' as const, text: pluginEvent.text };
+    });
+  }
+
   if (hooks.context.length > 0) {
     api.on('context', async (event) => {
       const pluginEvent: PluginContextEvent = {
@@ -537,39 +586,64 @@ export const loadOpenCodePlugins = async (options: {
   directory: string;
   sessionID: string;
   callbacks: OpenCodePluginCallbacks;
+  discovery?: PluginDiscoveryOptions | undefined;
 }): Promise<LoadedOpenCodePlugins> => {
-  const hooks: PluginHooks = { toolAfter: [], context: [], httpResponse: [] };
-  const entries = discoverOpenCodePluginEntries(options.directory);
+  const hooks: PluginHooks = {
+    toolBefore: [], toolAfter: [], context: [], prompt: [], httpResponse: [], httpRequest: [],
+  };
+  const registry = createPluginToolRegistry();
+  const failures: Array<{ plugin: string; error: string }> = [];
   let loadedCount = 0;
 
   const sessionHook = (
     name: string,
-    handler: ContextHandler | HttpHandler,
+    handler: ContextHandler | HttpHandler | HttpRequestHandler | PromptHandler,
     hookOptions?: { providerID?: string },
   ): (() => void) => {
-    if (name === 'context') {
+    if (name === 'context' || name === 'compaction' || name === 'generate') {
       /* SAFETY: the hook name selects the context handler contract. */
       hooks.context.push(handler as ContextHandler);
-    }
-    if (name === 'http.response') {
+    } else if (name === 'prompt') {
+      /* SAFETY: the hook name selects the prompt handler contract. */
+      hooks.prompt.push(handler as PromptHandler);
+    } else if (name === 'http.response') {
       /* SAFETY: the hook name selects the HTTP response handler contract. */
-      const httpHandler = handler as HttpHandler;
-      const hook: HttpHook = { handler: httpHandler };
+      const hook: HttpHook = { handler: handler as HttpHandler };
       const providerID = hookOptions ? asNonEmptyString(hookOptions.providerID) : null;
       if (providerID) hook.providerID = providerID;
       hooks.httpResponse.push(hook);
+    } else if (name === 'http.request') {
+      /* SAFETY: the hook name selects the HTTP request handler contract. */
+      const hook: HttpRequestHook = { handler: handler as HttpRequestHandler };
+      const providerID = hookOptions ? asNonEmptyString(hookOptions.providerID) : null;
+      if (providerID) hook.providerID = providerID;
+      hooks.httpRequest.push(hook);
     }
     return () => {};
   };
 
-  const ctx: PluginContext = {
+  const createContext = (pluginOptions: JsonObject): PluginContext => ({
     directory: options.directory,
+    location: { directory: options.directory },
     sessionID: options.sessionID,
+    options: pluginOptions,
     tool: {
       hook: (name, handler) => {
-        if (name === 'execute.after') hooks.toolAfter.push(handler);
+        if (name === 'execute.before') {
+          /* SAFETY: the hook name selects the execute.before handler contract. */
+          hooks.toolBefore.push(handler as ToolBeforeHandler);
+        }
+        if (name === 'execute.after') {
+          /* SAFETY: the hook name selects the execute.after handler contract. */
+          hooks.toolAfter.push(handler as ToolAfterHandler);
+        }
         return () => {};
       },
+      transform: async (transform) => {
+        await transform(registry.editor);
+        return { dispose: () => {} };
+      },
+      reload: async () => {},
     },
     session: {
       hook: sessionHook,
@@ -599,22 +673,39 @@ export const loadOpenCodePlugins = async (options: {
         return options.callbacks.synthetic(targetID, body);
       },
     },
-  };
+  });
 
-  for (const entry of entries) {
+  for (const plugin of discoverPlugins(options.directory, options.discovery)) {
+    if (!plugin.entryPath) {
+      failures.push({ plugin: plugin.key, error: plugin.error ?? 'Plugin entrypoint not found' });
+      continue;
+    }
     try {
-      const loaded = await importPluginModule(entry);
+      const pluginOptions = resolvePluginOptions(
+        plugin.options,
+        plugin.optionsBaseDir,
+        options.discovery?.env,
+      );
+      const loaded = await importPluginModule(plugin.entryPath);
       const setup = pluginSetupFunction(loaded);
-      if (!setup) continue;
-      await setup(ctx);
+      if (!setup) {
+        failures.push({ plugin: plugin.key, error: 'Plugin exports no setup function' });
+        continue;
+      }
+      const returned = await setup(createContext(pluginOptions), pluginOptions);
+      registerReturnedPluginTools(registry, returned);
+      registerReturnedPluginHooks(hooks, returned);
       loadedCount += 1;
     } catch (error) {
-      console.warn(`[pi-engine] Failed to load OpenCode plugin ${entry}:`, error);
+      const message = error instanceof Error ? error.message : String(error);
+      failures.push({ plugin: plugin.key, error: message.slice(0, 500) });
+      console.warn(`[pi-engine] Failed to load OpenCode plugin ${plugin.key}:`, message);
     }
   }
 
   const registryEntry: HttpRegistryEntry = {
     hooks: hooks.httpResponse,
+    requestHooks: hooks.httpRequest,
     getProviderID: options.callbacks.getProviderID,
   };
   httpRegistry.set(options.sessionID, registryEntry);
@@ -623,6 +714,9 @@ export const loadOpenCodePlugins = async (options: {
   return {
     factory: createPluginExtensionFactory(options.sessionID, hooks),
     count: loadedCount,
+    tools: pluginToolsToCustomTools(registry, options.sessionID, options.directory),
+    removedTools: [...registry.removed],
+    failures,
     dispose: () => {
       if (httpRegistry.get(options.sessionID) === registryEntry) {
         httpRegistry.delete(options.sessionID);
@@ -630,4 +724,53 @@ export const loadOpenCodePlugins = async (options: {
       }
     },
   };
+};
+
+type ReturnedHook = (input: JsonObject, output: ReturnedHookOutput) => Promise<void> | void;
+interface ReturnedHookOutput {
+  args?: JsonObject | undefined;
+  title?: string | undefined;
+  output?: string | undefined;
+  metadata?: JsonObject | undefined;
+}
+
+const isReturnedHook = (value: ReturnedHook | undefined): value is ReturnedHook =>
+  typeof value === 'function';
+
+const registerReturnedPluginHooks = <Returned>(hooks: PluginHooks, returned: Returned): void => {
+  if (!isRecord(returned)) return;
+  /* SAFETY: a returned hook is checked with isReturnedHook before it runs. */
+  const before = returned['tool.execute.before'] as ReturnedHook | undefined;
+  if (isReturnedHook(before)) {
+    hooks.toolBefore.push(async (event) => {
+      const output = { args: event.input };
+      await before(
+        { tool: event.tool, sessionID: event.sessionID, callID: event.callID },
+        output,
+      );
+      event.input = toJsonObject(output.args);
+    });
+  }
+  /* SAFETY: a returned hook is checked with isReturnedHook before it runs. */
+  const after = returned['tool.execute.after'] as ReturnedHook | undefined;
+  if (isReturnedHook(after)) {
+    hooks.toolAfter.push(async (event) => {
+      const output = {
+        title: '',
+        output: event.result.content
+          .filter((part) => part.type === 'text')
+          .map((part) => part.text ?? '')
+          .join('\n'),
+        metadata: {},
+      };
+      await after(
+        { tool: event.tool, sessionID: event.sessionID, callID: event.callID, args: event.input },
+        output,
+      );
+      event.result.content = [
+        { type: 'text', text: output.output ?? '' },
+        ...event.result.content.filter((part) => part.type !== 'text'),
+      ];
+    });
+  }
 };

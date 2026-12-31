@@ -3,7 +3,6 @@ import path from 'node:path';
 import {
   ModelRuntime,
   readStoredCredential,
-  type ProviderConfig,
 } from '@earendil-works/pi-coding-agent';
 import {
   getSupportedThinkingLevels,
@@ -19,13 +18,23 @@ import {
 } from '@earendil-works/pi-ai';
 import type { Request, Response } from '../shared/http-contracts.js';
 import type { JsonObject } from '../shared/json-values.js';
-import { asNonEmptyString, isBoolean, isNumber, isRecord, isString } from '../shared/object-guards.js';
+import { asNonEmptyString, isRecord, isString } from '../shared/object-guards.js';
 import { readConfigLayers } from '../opencode/config-files.js';
 import { nextEngineId, toJsonObject } from './contracts.js';
 import type { PiEventHub } from './events.js';
 import { handleModelsAndAuthHttpRequest } from './models-routes.js';
 import { CredentialLabels, pruneStaleConfigProviders } from './credential-labels.js';
-import { extractAssistantText, isChatModel, normalizeCustomProviderApi, parseJsonObjectSafe, THINKING_VARIANTS, toModelThinkingLevel } from './model-helpers.js';
+import { extractAssistantText, isChatModel, parseJsonObjectSafe, THINKING_VARIANTS, toModelThinkingLevel } from './model-helpers.js';
+import {
+  buildCustomProvider,
+  disabledProviderIDs,
+  enabledProviderIDs,
+  fetchConsoleUsageLimits,
+  mergedConfigFor,
+  smallModelRef,
+  type CustomProviderMeta,
+  type ModelRef,
+} from './config-parity.js';
 import {
   OPENCODE_FREE_API_KEY,
   createOpenCodeFreeTierProvider,
@@ -54,11 +63,7 @@ export interface OAuthAttemptState {
   promise: Promise<void>;
 }
 
-export interface ConfigProviderMeta {
-  package?: string;
-  settings?: JsonObject;
-  headers?: JsonObject;
-}
+export type ConfigProviderMeta = CustomProviderMeta;
 
 export class PiModelsAndAuthRuntime {
   readonly agentDir: string;
@@ -70,7 +75,11 @@ export class PiModelsAndAuthRuntime {
   private readonly events: PiEventHub;
   private readonly runtimeApiKeys = new Map<string, string>();
   private readonly oauthAttempts = new Map<string, OAuthAttemptState>();
-  private readonly configProviderMeta = new Map<string, { package?: string; settings?: JsonObject; headers?: JsonObject }>();
+  private readonly configProviderMeta = new Map<string, CustomProviderMeta>();
+  private disabledProviders = new Set<string>();
+  private enabledProviders = new Set<string>();
+  private configuredSmallModel: ModelRef | null = null;
+  private usageLimitsCache: { at: number; data: JsonObject | null } | null = null;
   private readonly credentialLabels: CredentialLabels;
   private readonly configProviderIdsByDirectory = new Map<string, Set<string>>();
   private configuredDefaultModel: { providerID: string; id: string } | null = null;
@@ -133,6 +142,7 @@ export class PiModelsAndAuthRuntime {
     );
     await instance.syncConfigProviders(options.defaultDirectory);
     await modelRuntime.refresh({ allowNetwork: false });
+    void instance.refreshCatalog(options.defaultDirectory).catch(() => {});
     return instance;
   }
 
@@ -140,6 +150,11 @@ export class PiModelsAndAuthRuntime {
     const targetDir = directory ?? this.defaultDirectory;
     const mergedProviders: Record<string, JsonObject> = {};
     this.configuredDefaultModel = null;
+    this.configuredSmallModel = null;
+    const mergedConfig = mergedConfigFor(targetDir);
+    this.disabledProviders = disabledProviderIDs(mergedConfig);
+    this.enabledProviders = enabledProviderIDs(mergedConfig);
+    this.configuredSmallModel = smallModelRef(mergedConfig);
 
     const collectProviders = (configObj: JsonObject): void => {
       const modelStr = asNonEmptyString(configObj.model);
@@ -206,73 +221,64 @@ export class PiModelsAndAuthRuntime {
         }
         continue;
       }
-
-      const opts = isRecord(rawConfig.options)
-        ? rawConfig.options
-        : (isRecord(rawConfig.settings) ? rawConfig.settings : {});
-      const baseUrl = asNonEmptyString(opts.baseURL ?? opts.baseUrl ?? rawConfig.api ?? rawConfig.baseUrl);
-      const apiKey = asNonEmptyString(opts.apiKey ?? rawConfig.apiKey);
-      const npmPkg = asNonEmptyString(rawConfig.npm ?? rawConfig.package) ?? undefined;
-      const api = normalizeCustomProviderApi(npmPkg);
-
-      const customModels: NonNullable<ProviderConfig['models']> = [];
-      if (isRecord(rawConfig.models)) {
-        for (const [modelId, rawModel] of Object.entries(rawConfig.models)) {
-          if (!isRecord(rawModel)) continue;
-          const limit = isRecord(rawModel.limit) ? rawModel.limit : {};
-          const cost = isRecord(rawModel.cost) ? rawModel.cost : {};
-          const cacheCost = isRecord(cost.cache) ? cost.cache : {};
-          const modalities = isRecord(rawModel.modalities) ? rawModel.modalities : {};
-          const inputList = Array.isArray(modalities.input) && modalities.input.includes('image')
-            ? ['text' as const, 'image' as const]
-            : ['text' as const];
-          customModels.push({
-            id: modelId,
-            name: asNonEmptyString(rawModel.name) ?? modelId,
-            api,
-            reasoning: isBoolean(rawModel.reasoning) ? rawModel.reasoning : true,
-            input: inputList,
-            contextWindow: isNumber(limit.context) ? limit.context : 128_000,
-            maxTokens: isNumber(limit.output) ? limit.output : 16_384,
-            cost: {
-              input: isNumber(cost.input) ? cost.input : 0,
-              output: isNumber(cost.output) ? cost.output : 0,
-              cacheRead: isNumber(cacheCost.read) ? cacheCost.read : 0,
-              cacheWrite: isNumber(cacheCost.write) ? cacheCost.write : 0,
-            },
-          });
-        }
+      if (!this.isProviderEnabled(providerId)) {
+        this.modelRuntime.unregisterProvider(providerId);
+        this.configProviderMeta.delete(providerId);
+        continue;
       }
-
-      if (!baseUrl && customModels.length === 0) continue;
-
-      const inputConfig: ProviderConfig = {
-        name: asNonEmptyString(rawConfig.name) ?? providerId,
-        api,
-      };
-      if (baseUrl) inputConfig.baseUrl = baseUrl;
-      if (apiKey) inputConfig.apiKey = apiKey;
-      if (customModels.length > 0) inputConfig.models = customModels;
-
-      if (isRecord(opts.headers)) {
-        const headers: Record<string, string> = {};
-        for (const [hk, hv] of Object.entries(opts.headers)) {
-          if (isString(hv)) headers[hk] = hv;
-        }
-        if (Object.keys(headers).length > 0) inputConfig.headers = headers;
-      }
-
+      const built = buildCustomProvider(providerId, rawConfig);
+      if (!built) continue;
       try {
-        this.modelRuntime.registerProvider(providerId, inputConfig);
-        const meta: ConfigProviderMeta = {};
-        if (npmPkg) meta.package = npmPkg;
-        if (Object.keys(opts).length > 0) meta.settings = toJsonObject(opts);
-        if (isRecord(rawConfig.headers)) meta.headers = toJsonObject(rawConfig.headers);
-        this.configProviderMeta.set(providerId, meta);
+        this.modelRuntime.registerProvider(providerId, built.input);
+        this.configProviderMeta.set(providerId, built.meta);
       } catch (error) {
         console.warn(`[pi-engine] Failed to register custom provider ${providerId}:`, error);
       }
     }
+  }
+
+  isProviderEnabled(providerID: string): boolean {
+    if (this.disabledProviders.has(providerID)) return false;
+    return this.enabledProviders.size === 0 || this.enabledProviders.has(providerID);
+  }
+
+  async refreshCatalog(
+    directory: string,
+    options: { force?: boolean; providers?: string[] } = {},
+  ): Promise<{ providers: number; models: number; errors: Record<string, string> }> {
+    const offline = process.env.PI_OFFLINE === '1' || process.env.OPENCHAMBER_OFFLINE === '1';
+    const refreshOptions: Parameters<typeof this.modelRuntime.refresh>[0] = {
+      allowNetwork: !offline,
+      force: options.force ?? false,
+    };
+    if (options.providers) refreshOptions.providers = options.providers;
+    const result = await this.modelRuntime.refresh(refreshOptions);
+    const errors: Record<string, string> = {};
+    for (const [providerID, error] of result.errors) {
+      errors[providerID] = error instanceof Error ? error.message : String(error);
+    }
+    this.emitCatalogUpdated(directory);
+    return {
+      providers: this.modelRuntime.getProviders().length,
+      models: this.modelRuntime.getAllModels().length,
+      errors,
+    };
+  }
+
+  async usageLimits(): Promise<JsonObject | null> {
+    if (this.usageLimitsCache && Date.now() - this.usageLimitsCache.at < 60_000) {
+      return this.usageLimitsCache.data;
+    }
+    const stored = readStoredCredential('opencode', this.authPath);
+    const credential = this.runtimeApiKeys.get('opencode')
+      ?? (stored?.type === 'api_key' ? stored.key : undefined)
+      ?? (stored?.type === 'oauth' ? stored.access : undefined)
+      ?? process.env.OPENCODE_API_KEY?.trim();
+    const data = credential && credential !== OPENCODE_FREE_API_KEY
+      ? await fetchConsoleUsageLimits(credential)
+      : null;
+    this.usageLimitsCache = { at: Date.now(), data };
+    return data;
   }
 
   async hasExplicitOpenCodeKey(): Promise<boolean> {
@@ -294,6 +300,9 @@ export class PiModelsAndAuthRuntime {
       }
     }
     configured.add('opencode');
+    for (const providerID of [...configured]) {
+      if (!this.isProviderEnabled(providerID)) configured.delete(providerID);
+    }
     return configured;
   }
 
@@ -336,9 +345,18 @@ export class PiModelsAndAuthRuntime {
       }
     }
 
-    const enabled = model.provider === 'opencode'
-      ? (explicitOpenCode || isFreeOpenCodeModel(model))
-      : configured.has(model.provider);
+    const meta = this.configProviderMeta.get(model.provider);
+    const configuredVariants = meta?.variantsByModel.get(model.id);
+    if (configuredVariants) {
+      variants.length = 0;
+      for (const variantID of configuredVariants) variants.push({ id: variantID });
+      defaultVariant = configuredVariants[0];
+    }
+    const enabled = this.isProviderEnabled(model.provider)
+      && !(meta?.disabledModels.has(model.id) ?? false)
+      && (model.provider === 'opencode'
+        ? (explicitOpenCode || isFreeOpenCodeModel(model))
+        : configured.has(model.provider));
 
     const limit: JsonObject = isChatModel(model)
       ? { context: model.contextWindow, output: model.maxTokens }
@@ -359,7 +377,7 @@ export class PiModelsAndAuthRuntime {
         output: model.type === 'image' ? [...model.output] : ['text'],
       },
       variants,
-      time: { released: 0 },
+      time: { released: meta?.releaseByModel.get(model.id) ?? 0 },
       cost: [
         {
           input: model.cost.input,
@@ -378,6 +396,8 @@ export class PiModelsAndAuthRuntime {
     if (defaultVariant) {
       wireModel.experimental = { defaultVariant };
     }
+    const family = meta?.familyByModel.get(model.id);
+    if (family) wireModel.family = family;
     if (model.provider === 'opencode' && isFreeOpenCodeModel(model) && !explicitOpenCode) {
       wireModel.settings = { apiKey: OPENCODE_FREE_API_KEY };
     }
@@ -491,7 +511,7 @@ export class PiModelsAndAuthRuntime {
     hasExplicitOpenCode: boolean,
     configuredProviders: Set<string>,
   ): Promise<AnyModel | null> {
-    const all = this.modelRuntime.getModels();
+    const all = this.modelRuntime.getModels().filter((model) => this.isProviderEnabled(model.provider));
     if (this.configuredDefaultModel) {
       const configured = all.find(
         (model) =>
@@ -538,7 +558,9 @@ export class PiModelsAndAuthRuntime {
   }): Promise<{ text: string }> {
     const piModel = input.model
       ? this.resolvePiModel(input.model.providerID, input.model.id)
-      : await this.resolveDefaultPiModel();
+      : ((this.configuredSmallModel
+          ? this.resolvePiModel(this.configuredSmallModel.providerID, this.configuredSmallModel.id)
+          : null) ?? await this.resolveDefaultPiModel());
     if (!piModel) {
       throw Object.assign(new Error('No model available for text generation'), { statusCode: 404 });
     }

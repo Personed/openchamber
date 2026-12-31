@@ -11,6 +11,7 @@ export const normalizeToolAction = (toolName: string): string => {
   if (toolName === 'bash') return 'shell';
   if (toolName === 'write' || toolName === 'patch') return 'edit';
   if (toolName === 'find') return 'glob';
+  if (toolName === 'task') return 'subagent';
   return toolName;
 };
 
@@ -20,6 +21,9 @@ export const extractToolResource = (toolName: string, input: JsonObject): string
   }
   if (toolName === 'webfetch') {
     return asNonEmptyString(input.url) ?? '*';
+  }
+  if (toolName === 'websearch') {
+    return asNonEmptyString(input.query) ?? '*';
   }
   const filePath = asNonEmptyString(input.path ?? input.filePath ?? input.file);
   if (filePath) return filePath;
