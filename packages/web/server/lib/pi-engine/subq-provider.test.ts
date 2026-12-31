@@ -83,6 +83,33 @@ describe('SubQ provider', () => {
     }
   });
 
+  test('a user subq entry without models keeps the built-in Savant models', async () => {
+    const workDir = makeTempDir('oc-subq-config-work-');
+    const agentDir = makeTempDir('oc-subq-config-agent-');
+    fs.writeFileSync(path.join(workDir, 'opencode.json'), JSON.stringify({
+      providers: {
+        subq: {
+          name: 'SubQ',
+          package: '@ai-sdk/openai-compatible',
+          settings: { baseURL: SUBQ_BASE_URL },
+        },
+      },
+    }));
+    const runtime = await PiModelsAndAuthRuntime.create({
+      agentDir,
+      defaultDirectory: workDir,
+      events: new PiEventHub(),
+    });
+    try {
+      const ids = runtime.modelRuntime.getModels()
+        .filter((model) => model.provider === SUBQ_PROVIDER_ID)
+        .map((model) => model.id);
+      expect(ids).toContain('subq-savant-1.5');
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
   test('custom provider config forwards thinkingLevelMap and compat', () => {
     const built = buildCustomProvider('subq', {
       name: 'SubQ',

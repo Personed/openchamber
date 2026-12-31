@@ -236,6 +236,11 @@ export class PiModelsAndAuthRuntime {
       }
       const built = buildCustomProvider(providerId, rawConfig);
       if (!built) continue;
+      if (providerId === SUBQ_PROVIDER_ID && !built.input.models?.length) {
+        const builtin = createSubQProviderConfig();
+        built.input.models = builtin.models;
+        built.input.baseUrl ??= builtin.baseUrl;
+      }
       try {
         this.modelRuntime.registerProvider(providerId, built.input);
         this.configProviderMeta.set(providerId, built.meta);
