@@ -41,6 +41,7 @@ import {
   hasExplicitOpenCodeAuth,
   isFreeOpenCodeModel,
 } from './opencode-provider.js';
+import { createSubQProviderConfig, SUBQ_PROVIDER_ID } from './subq-provider.js';
 
 export interface PiModelsAndAuthOptions {
   agentDir?: string | undefined;
@@ -134,6 +135,7 @@ export class PiModelsAndAuthRuntime {
       refreshOnCreate: false,
     });
     modelRuntime.registerNativeProvider(createOpenCodeFreeTierProvider());
+    modelRuntime.registerProvider(SUBQ_PROVIDER_ID, createSubQProviderConfig());
     const instance = new PiModelsAndAuthRuntime(
       agentDir,
       options.defaultDirectory,
@@ -205,7 +207,13 @@ export class PiModelsAndAuthRuntime {
       idsByDirectory: this.configProviderIdsByDirectory,
       directory: targetDir,
       currentIDs: Object.keys(mergedProviders),
-      unregister: (providerID) => this.modelRuntime.unregisterProvider(providerID),
+      unregister: (providerID) => {
+        if (providerID === SUBQ_PROVIDER_ID) {
+          this.modelRuntime.registerProvider(SUBQ_PROVIDER_ID, createSubQProviderConfig());
+          return;
+        }
+        this.modelRuntime.unregisterProvider(providerID);
+      },
       forget: (providerID) => this.configProviderMeta.delete(providerID),
     });
 

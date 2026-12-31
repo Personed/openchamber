@@ -330,7 +330,7 @@ const buildCustomModel = (
   }
   const family = asNonEmptyString(rawModel.family);
   if (family) meta.familyByModel.set(modelId, family);
-  const model: CustomModelConfig = {
+  const model: Extract<CustomModelConfig, { reasoning: boolean }> = {
     id: modelId,
     name: asNonEmptyString(rawModel.name) ?? modelId,
     api,
@@ -342,6 +342,20 @@ const buildCustomModel = (
   };
   const headers = stringRecord(rawModel.headers);
   if (Object.keys(headers).length > 0) model.headers = headers;
+  if (isRecord(rawModel.thinkingLevelMap)) {
+    const map: Record<string, string | null> = {};
+    for (const [level, value] of Object.entries(rawModel.thinkingLevelMap)) {
+      if (value === null || isString(value)) map[level] = value;
+    }
+    if (Object.keys(map).length > 0) {
+      /* SAFETY: entries are filtered to string|null above; level keys come from user config. */
+      model.thinkingLevelMap = map as Extract<CustomModelConfig, { reasoning: boolean }>['thinkingLevelMap'];
+    }
+  }
+  if (isRecord(rawModel.compat)) {
+    /* SAFETY: compat is a plain options record forwarded to the Pi runtime. */
+    model.compat = rawModel.compat as Extract<CustomModelConfig, { reasoning: boolean }>['compat'];
+  }
   return model;
 };
 
