@@ -330,6 +330,13 @@ describe('MCP tools and agents in live sessions', () => {
       const reviewerID = await createSession({ agent: 'reviewer' });
       const reviewerRecord = engine.sessions.getRecord(reviewerID);
       expect(reviewerRecord?.model).toEqual({ providerID: 'fake', id: 'fake-model' });
+
+      // A session nobody chose a model for carries none, even though a
+      // configured default exists: the default resolves when it first runs,
+      // so it cannot outrank a model picked before the first prompt.
+      const unpickedID = await createSession({ agent: 'build' });
+      expect(engine.sessions.getRecord(unpickedID)?.model).toBeUndefined();
+
       const beforeReviewer = llm.requests.length;
       await prompt(reviewerID, 'review this');
       const reviewerRequest = llm.requests[beforeReviewer];

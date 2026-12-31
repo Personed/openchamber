@@ -493,10 +493,10 @@ export class PiSessionRuntime {
 
     const resolvedDir = path.resolve(input.directory);
     const agentModel = input.model ? undefined : resolveAgent(resolvedDir, input.agent ?? 'build').model;
-    const defaultModel = input.model ?? agentModel ?? await (async () => {
-      const piModel = await this.deps.models.resolveDefaultPiModel();
-      return piModel ? { providerID: piModel.provider, id: piModel.id } : undefined;
-    })();
+    // Only a model somebody chose belongs on the record: the configured
+    // default is resolved when the session first runs, so stamping it here
+    // would outrank a model the user picks before sending anything.
+    const chosenModel = input.model ?? agentModel;
     const now = Date.now();
     const record: SessionRecord = {
       id,
@@ -509,7 +509,7 @@ export class PiSessionRuntime {
       time: { created: now, updated: now, idle: now },
     };
     if (input.parentID) record.parentID = input.parentID;
-    if (defaultModel) record.model = defaultModel;
+    if (chosenModel) record.model = chosenModel;
     if (input.metadata) record.metadata = input.metadata;
     if (input.permissions) record.permissions = input.permissions;
 
