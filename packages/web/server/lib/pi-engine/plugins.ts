@@ -6,7 +6,7 @@ import type { ExtensionAPI, ExtensionFactory } from '@earendil-works/pi-coding-a
 import type { JsonObject } from '../shared/json-values.js';
 import { asNonEmptyString, isRecord, isString } from '../shared/object-guards.js';
 import { OPENCHAMBER_TOOL_FILES_KEY, toJsonObject, toJsonValue } from './contracts.js';
-import { mapPiToolNameToWire, toolFilesFromDetails } from './events.js';
+import { captureProviderErrorBody, mapPiToolNameToWire, toolFilesFromDetails } from './events.js';
 
 interface PluginContentPart {
   type: string;
@@ -247,7 +247,7 @@ const installHttpResponseHook = (): void => {
       sessionID = null;
     }
     const entry = sessionID ? httpRegistry.get(sessionID) : undefined;
-    if (!sessionID || !entry || entry.hooks.length === 0) {
+    if (!sessionID || !entry) {
       return baseFetch(input, init);
     }
     const response = await baseFetch(input, init);
@@ -264,6 +264,13 @@ const installHttpResponseHook = (): void => {
         await hook.handler(event);
       } catch (error) {
         console.warn('[pi-engine] OpenCode plugin http.response hook failed:', error);
+      }
+    }
+    if (event.response.status >= 400) {
+      try {
+        captureProviderErrorBody(sessionID, event.response.status, await event.response.clone().text());
+      } catch {
+        void 0;
       }
     }
     return event.response;
@@ -606,21 +613,18 @@ export const loadOpenCodePlugins = async (options: {
     }
   }
 
-  let registryEntry: HttpRegistryEntry | null = null;
-  if (hooks.httpResponse.length > 0) {
-    registryEntry = {
-      hooks: hooks.httpResponse,
-      getProviderID: options.callbacks.getProviderID,
-    };
-    httpRegistry.set(options.sessionID, registryEntry);
-    installHttpResponseHook();
-  }
+  const registryEntry: HttpRegistryEntry = {
+    hooks: hooks.httpResponse,
+    getProviderID: options.callbacks.getProviderID,
+  };
+  httpRegistry.set(options.sessionID, registryEntry);
+  installHttpResponseHook();
 
   return {
     factory: createPluginExtensionFactory(options.sessionID, hooks),
     count: loadedCount,
     dispose: () => {
-      if (registryEntry && httpRegistry.get(options.sessionID) === registryEntry) {
+      if (httpRegistry.get(options.sessionID) === registryEntry) {
         httpRegistry.delete(options.sessionID);
         uninstallHttpResponseHookIfIdle();
       }

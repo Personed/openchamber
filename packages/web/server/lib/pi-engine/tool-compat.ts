@@ -143,7 +143,13 @@ const buildCompatGrepTool = (cwd: string): CustomToolEntry => {
       const matches = text === 'No matches found'
         ? 0
         : text.split('\n').filter((line) => /^.+?:\d+:/.test(line)).length;
-      return { ...result, details: { ...result.details, matches } };
+      const header = matches === 1 ? 'Found 1 match' : `Found ${matches} matches`;
+      const content = matches === 0
+        ? result.content
+        : result.content.map((part, index) => (
+          index === 0 && part.type === 'text' ? { ...part, text: `${header}\n${part.text}` } : part
+        ));
+      return { ...result, content, details: { ...result.details, matches } };
     },
   };
 };

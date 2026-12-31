@@ -213,6 +213,7 @@ describe('compat tools', () => {
     const text = (result?.content ?? [])
       .map((part) => (part.type === 'text' ? part.text : ''))
       .join('\n');
+    expect(text.startsWith('Found 2 matches\n')).toBe(true);
     expect(text).toContain('retry.ts:1:');
     expect(isRecord(result?.details) ? result.details.matches : undefined).toBe(2);
   });

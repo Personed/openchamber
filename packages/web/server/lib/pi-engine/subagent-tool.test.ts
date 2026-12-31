@@ -2,9 +2,8 @@ import { describe, expect, test } from 'vitest';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import type { JsonObject } from '../shared/json-values.js';
 import type { SessionRecord } from './contracts.js';
-import { PiEventHub } from './events.js';
 import type { PiSessionRuntime } from './session-runtime.js';
-import { createSubagentRunner, createSubagentToolDefinition } from './subagent-tool.js';
+import { createSubagentRunner, createSubagentToolDefinition, deliverSubagentReport } from './subagent-tool.js';
 
 const makeRecord = (overrides: Partial<SessionRecord>): SessionRecord => ({
   id: 'ses_parent',
@@ -25,7 +24,7 @@ const makeHarness = () => {
   const records = new Map<string, SessionRecord>([[parent.id, parent]]);
   const createdInputs: Array<Parameters<PiSessionRuntime['createSession']>[0]> = [];
   const prompts: Array<{ sessionID: string; text: unknown }> = [];
-  const synthetics: Array<{ sessionID: string; body: JsonObject }> = [];
+  const synthetics: Array<{ sessionID: string; body: JsonObject; options: { awaitTurn?: boolean } | undefined }> = [];
   let childEntries: unknown[] = [];
   const sessions = {
     getRecord: (sessionID: string) => records.get(sessionID),
@@ -46,18 +45,18 @@ const makeHarness = () => {
       prompts.push({ sessionID: record.id, text: body.text });
       return { id: 'msg_child', sessionID: record.id, time: { created: 1 }, type: 'user' as const, payload: {}, delivery: 'queue' as const };
     },
-    enqueueOrRunSynthetic: async (record: SessionRecord, body: JsonObject) => {
-      synthetics.push({ sessionID: record.id, body });
+    enqueueOrRunSynthetic: async (record: SessionRecord, body: JsonObject, options?: { awaitTurn?: boolean }) => {
+      synthetics.push({ sessionID: record.id, body, options });
       return { id: 'msg_report', sessionID: record.id, time: { created: 1 }, type: 'synthetic' as const, payload: {}, delivery: 'queue' as const };
     },
     /* SAFETY: test entries carry only the message fields the runner reads. */
     readSessionEntries: () => childEntries as SessionEntry[],
   };
-  const events = new PiEventHub();
-  const runner = createSubagentRunner(() => sessions, events);
+  const runner = createSubagentRunner(() => sessions);
   return {
     parent,
-    events,
+    records,
+    sessions,
     runner,
     createdInputs,
     prompts,
@@ -111,12 +110,13 @@ describe('subagent tool', () => {
       { type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'The parser is fine.' }] } },
     ]);
 
-    harness.events.emit('session.execution.succeeded', { sessionID: 'ses_child' });
-    // A second terminal event must not deliver a second report.
-    harness.events.emit('session.idle', { sessionID: 'ses_child' });
+    const child = harness.records.get('ses_child');
+    expect(child).toBeTruthy();
+    if (child) await deliverSubagentReport(harness.sessions, child, 'succeeded');
 
     expect(harness.synthetics).toHaveLength(1);
     expect(harness.synthetics[0]?.sessionID).toBe('ses_parent');
+    expect(harness.synthetics[0]?.options).toEqual({ awaitTurn: false });
     expect(harness.synthetics[0]?.body.description).toBe('Review the parser');
     expect(harness.synthetics[0]?.body.metadata).toEqual({
       source: 'subagent',
@@ -129,11 +129,46 @@ describe('subagent tool', () => {
     );
   });
 
+  test('reports a child created through the session API, not only tool launches', async () => {
+    const harness = makeHarness();
+    const child = makeRecord({
+      id: 'ses_api_child',
+      parentID: 'ses_parent',
+      title: 'Notes subagent',
+      agent: 'build',
+    });
+    harness.records.set(child.id, child);
+    harness.setChildEntries([
+      { type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'The notes file is written.' }] } },
+    ]);
+
+    await deliverSubagentReport(harness.sessions, child, 'succeeded');
+
+    expect(harness.synthetics).toHaveLength(1);
+    expect(harness.synthetics[0]?.sessionID).toBe('ses_parent');
+    expect(harness.synthetics[0]?.body.description).toBe('Notes subagent');
+    expect(harness.synthetics[0]?.body.metadata).toEqual({
+      source: 'subagent',
+      childID: 'ses_api_child',
+      agent: 'build',
+      state: 'completed',
+    });
+    expect(String(harness.synthetics[0]?.body.text)).toContain('The notes file is written.');
+  });
+
+  test('a parentless session reports nowhere', async () => {
+    const harness = makeHarness();
+    await deliverSubagentReport(harness.sessions, harness.parent, 'succeeded');
+    expect(harness.synthetics).toEqual([]);
+  });
+
   test('reports cancellation when the child is interrupted', async () => {
     const harness = makeHarness();
     await launch(harness);
 
-    harness.events.emit('session.execution.interrupted', { sessionID: 'ses_child', reason: 'user' });
+    const child = harness.records.get('ses_child');
+    expect(child).toBeTruthy();
+    if (child) await deliverSubagentReport(harness.sessions, child, 'interrupted');
 
     expect(harness.synthetics).toHaveLength(1);
     expect(harness.synthetics[0]?.body.metadata).toMatchObject({ source: 'subagent', state: 'cancelled' });
@@ -145,10 +180,9 @@ describe('subagent tool', () => {
     const harness = makeHarness();
     await launch(harness);
 
-    harness.events.emit('session.execution.failed', {
-      sessionID: 'ses_child',
-      error: { type: 'ProviderError', message: 'provider down' },
-    });
+    const child = harness.records.get('ses_child');
+    expect(child).toBeTruthy();
+    if (child) await deliverSubagentReport(harness.sessions, child, 'failed', 'provider down');
 
     expect(harness.synthetics).toHaveLength(1);
     expect(harness.synthetics[0]?.body.metadata).toMatchObject({ source: 'subagent', state: 'error' });

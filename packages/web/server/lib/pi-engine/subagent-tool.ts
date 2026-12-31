@@ -2,7 +2,6 @@ import type { CreateAgentSessionOptions } from '@earendil-works/pi-coding-agent'
 import { asNonEmptyString, isRecord, isString } from '../shared/object-guards.js';
 import { parseModelSelection } from '../opencode/config-v2.js';
 import { toJsonObject, type SessionRecord } from './contracts.js';
-import type { PiEventHub } from './events.js';
 import type { PiSessionRuntime } from './session-runtime.js';
 
 type CustomToolEntry = NonNullable<CreateAgentSessionOptions['customTools']>[number];
@@ -31,7 +30,7 @@ const escapeAttribute = (value: string): string => value
 
 type SubagentSessions = Pick<PiSessionRuntime, 'getRecord' | 'createSession' | 'enqueueOrRunPrompt' | 'enqueueOrRunSynthetic' | 'readSessionEntries'>;
 
-const lastAssistantText = (sessions: SubagentSessions, child: SessionRecord): string => {
+const lastAssistantText = (sessions: Pick<SubagentSessions, 'readSessionEntries'>, child: SessionRecord): string => {
   const entries = sessions.readSessionEntries(child);
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const entry = entries[i];
@@ -46,9 +45,37 @@ const lastAssistantText = (sessions: SubagentSessions, child: SessionRecord): st
   return '';
 };
 
+export const deliverSubagentReport = async (
+  sessions: Pick<SubagentSessions, 'getRecord' | 'enqueueOrRunSynthetic' | 'readSessionEntries'>,
+  child: SessionRecord,
+  outcome: 'succeeded' | 'failed' | 'interrupted',
+  errorMessage?: string,
+): Promise<void> => {
+  if (!child.parentID || child.parentID === child.id) return;
+  const parentRecord = sessions.getRecord(child.parentID);
+  if (!parentRecord) return;
+  const state: SubagentRunState = outcome === 'succeeded'
+    ? 'completed'
+    : outcome === 'interrupted'
+      ? 'cancelled'
+      : 'error';
+  const description = child.title?.trim() || 'Subagent';
+  const output = lastAssistantText(sessions, child);
+  const body = state === 'completed'
+    ? output || '(no output)'
+    : state === 'cancelled'
+      ? 'The subagent was cancelled.'
+      : errorMessage || output || 'The subagent failed.';
+  const text = `<background-result kind="subagent" sessionID="${child.id}" state="${state}" description="${escapeAttribute(description)}">\n${body}\n</background-result>`;
+  await sessions.enqueueOrRunSynthetic(parentRecord, {
+    text,
+    description,
+    metadata: { source: 'subagent', childID: child.id, agent: child.agent, state },
+  }, { awaitTurn: false });
+};
+
 export const createSubagentRunner = (
   getSessions: () => SubagentSessions,
-  events: PiEventHub,
 ): SubagentToolRunner => ({
   runSubagent: async (options) => {
     const sessions = getSessions();
@@ -74,47 +101,7 @@ export const createSubagentRunner = (
     const child = await sessions.createSession(createInput);
     options.onSessionCreated(child.id);
 
-    let settled = false;
-    const deliverReport = (state: SubagentRunState, errorMessage?: string) => {
-      if (settled) return;
-      settled = true;
-      unsubscribe();
-      const parentRecord = sessions.getRecord(options.parentSessionID);
-      if (!parentRecord) return;
-      const output = lastAssistantText(sessions, child);
-      const body = state === 'completed'
-        ? output || '(no output)'
-        : state === 'cancelled'
-          ? 'The subagent was cancelled.'
-          : errorMessage || output || 'The subagent failed.';
-      const text = `<background-result kind="subagent" sessionID="${child.id}" state="${state}" description="${escapeAttribute(description)}">\n${body}\n</background-result>`;
-      void sessions.enqueueOrRunSynthetic(parentRecord, {
-        text,
-        description,
-        metadata: { source: 'subagent', childID: child.id, agent: child.agent, state },
-      }).catch((error) => {
-        console.warn('[pi-engine] Failed to deliver subagent report:', error instanceof Error ? error.message : String(error));
-      });
-    };
-    const unsubscribe = events.subscribe((evt) => {
-      if (evt.data.sessionID !== child.id) return;
-      if (evt.type === 'session.execution.succeeded' || evt.type === 'session.idle') {
-        deliverReport('completed');
-      } else if (evt.type === 'session.execution.interrupted') {
-        deliverReport('cancelled');
-      } else if (evt.type === 'session.execution.failed' || evt.type === 'session.error') {
-        const error = isRecord(evt.data.error) ? asNonEmptyString(evt.data.error.message) : null;
-        deliverReport('error', error ?? undefined);
-      }
-    });
-
-    try {
-      await sessions.enqueueOrRunPrompt(child, { text: options.prompt });
-    } catch (error) {
-      settled = true;
-      unsubscribe();
-      throw error;
-    }
+    await sessions.enqueueOrRunPrompt(child, { text: options.prompt });
 
     return {
       sessionID: child.id,

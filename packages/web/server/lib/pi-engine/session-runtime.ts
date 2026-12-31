@@ -15,7 +15,7 @@ import type { Request, Response } from '../shared/http-contracts.js';
 import type { JsonObject } from '../shared/json-values.js';
 import { asNonEmptyString, isRecord } from '../shared/object-guards.js';
 import { nextEngineId, projectIdForDirectory, toJsonObject, toWireSessionCreatedEvent, ZERO_TOKENS, type PermissionRule, type SessionRecord, type SessionWireModelRef } from './contracts.js';
-import { piUsageToTokens, type PiEventHub } from './events.js';
+import { assistantMetaData, piUsageToTokens, type PiEventHub } from './events.js';
 import type { PiModelsAndAuthRuntime } from './models-and-auth.js';
 import type { PiPermissionsAndForms } from './permissions-and-forms.js';
 import { PiBlobStore, projectEntriesToWireMessages } from './session-projection.js';
@@ -23,8 +23,8 @@ import { handleSessionHttpRequest } from './session-routes.js';
 import type { ShellJobsRuntime } from './shell-jobs.js';
 import { captureGitTree, finalizeStepSnapshot, snapshotsEnabled } from './snapshots.js';
 import { changeConversationRevert, clearSessionRevert, commitSessionRevert, stageSessionRevert, type ConversationRevertResult, type SessionRevertContext } from './session-revert.js';
-import { buildPromptPayload, computeDirectoryGitDiff, computeSessionStats, formatProjectedTranscript, listSessionProjects, loadSessionIndex, persistSessionIndex } from './session-store.js';
-import type { SubagentToolRunner } from './subagent-tool.js';
+import { buildPromptPayload, computeSessionStats, formatProjectedTranscript, listSessionProjects, loadSessionIndex, persistSessionIndex } from './session-store.js';
+import { deliverSubagentReport, type SubagentToolRunner } from './subagent-tool.js';
 import { loadOpenCodePlugins } from './plugins.js';
 import {
   compactPiSession,
@@ -284,7 +284,10 @@ export class PiSessionRuntime {
       getVariant: () => record.model?.variant,
       getStartSnapshot: () => entry.turnStartSnapshot,
       onAssistantEnd: (assistantMsg, assistantMessageID) => {
-        sessionManager.appendCustomEntry('openchamber-assistant-meta', { id: assistantMessageID });
+        sessionManager.appendCustomEntry(
+          'openchamber-assistant-meta',
+          assistantMetaData(assistantMessageID, assistantMsg.stopReason, record.id),
+        );
         const usageTokens = piUsageToTokens(assistantMsg.usage);
         record.tokens = {
           input: record.tokens.input + usageTokens.input,
@@ -323,14 +326,10 @@ export class PiSessionRuntime {
         });
       },
       onRunSettled: async (outcome, errorMessage) => {
-        entry.busy = false;
         entry.turnStartSnapshot = undefined;
         record.outcome = outcome;
-        delete record.time.busy;
-        record.time.idle = Date.now();
         record.time.updated = Date.now();
         this.persistIndex();
-
         if (outcome === 'failed' && errorMessage && this.deps.onTurnFailed && record.model) {
           const fallback = await this.deps.onTurnFailed({
             sessionID: record.id,
@@ -341,6 +340,17 @@ export class PiSessionRuntime {
           }).catch(() => null);
           if (fallback) await this.switchModel(record.id, fallback);
         }
+
+        if (record.parentID) {
+          await deliverSubagentReport(this, record, outcome, errorMessage).catch((error) => {
+            console.warn('[pi-engine] Failed to deliver subagent report:', error instanceof Error ? error.message : String(error));
+          });
+        }
+        entry.busy = false;
+        delete record.time.busy;
+        record.time.idle = Date.now();
+        record.time.updated = Date.now();
+        this.persistIndex();
 
         const resolvers = this.waitResolvers.get(record.id);
         if (resolvers) {
@@ -470,10 +480,6 @@ export class PiSessionRuntime {
 
   computeStats(): JsonObject {
     return computeSessionStats(this.records, (record) => this.readSessionEntries(record));
-  }
-
-  computeGitDiff(directory: string): Promise<JsonObject[]> {
-    return computeDirectoryGitDiff(directory);
   }
 
   async createSession(input: {
@@ -675,8 +681,8 @@ export class PiSessionRuntime {
     return inboxItem;
   }
 
-  enqueueOrRunSynthetic(record: SessionRecord, body: JsonObject): Promise<InboxItem> {
-    return enqueueOrRunPiSynthetic(this.operationDependencies(), record, body);
+  enqueueOrRunSynthetic(record: SessionRecord, body: JsonObject, options?: { awaitTurn?: boolean }): Promise<InboxItem> {
+    return enqueueOrRunPiSynthetic(this.operationDependencies(), record, body, options);
   }
 
   runSessionShell(record: SessionRecord, command: string, requestedId?: string): Promise<void> {
@@ -723,8 +729,9 @@ export class PiSessionRuntime {
     };
     if (record.model) projectOpts.defaultModel = record.model;
     const transcript = formatProjectedTranscript(projectEntriesToWireMessages(projectOpts));
-    const combinedPrompt = transcript ? `${transcript}\n\n${prompt}` : prompt;
-    return this.deps.models.generateText({ prompt: combinedPrompt, model: record.model ?? null });
+    return this.deps.models.generateText(transcript
+      ? { prompt, system: `Conversation so far:\n\n${transcript}`, model: record.model ?? null }
+      : { prompt, model: record.model ?? null });
   }
 
   private revertContext(): SessionRevertContext {

@@ -153,6 +153,33 @@ test('a Code Mode call shows its script, the tools it called, and the truncation
     expect(container.textContent).not.toContain('Script');
     expect(container.textContent).toContain('Actions');
 
+    // A lone worktree_list opens to its rows; the project folder keeps its
+    // path next to the label instead of hiding it behind it.
+    const worktreesPart: ToolPartData = {
+      ...part,
+      id: 'prt_worktrees',
+      state: {
+        status: 'completed',
+        input: { code: 'return await tools.opencode.worktree_list()' },
+        output: JSON.stringify({ worktrees: [{ directory: '/stand/project', type: 'root' }] }),
+        metadata: { toolCalls: [{ tool: 'opencode.worktree_list', status: 'completed', input: {} }] },
+        time: { start: 1, end: 2 },
+      },
+    };
+    await act(async () => {
+      root.render(
+        <SyncProvider sdk={sdk} directory="">
+          <I18nProvider>
+            <ThemeSystemContext.Provider value={themeContext}>
+              <ToolPart part={worktreesPart} isExpanded isMobile={false} onToggle={() => {}} />
+            </ThemeSystemContext.Provider>
+          </I18nProvider>
+        </SyncProvider>,
+      );
+    });
+    expect(container.textContent).toContain('Project folder · /stand/project');
+    expect(container.textContent).not.toContain('directory');
+
     const failing: ToolPartData = {
       ...part,
       id: 'prt_failing',

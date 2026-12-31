@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import type { JsonObject } from '../shared/json-values.js';
@@ -25,6 +26,7 @@ export interface SessionOperationDependencies {
   readSessionEntries: (record: SessionRecord) => SessionEntry[];
   generateText: (input: {
     prompt: string;
+    system?: string;
     model: SessionWireModelRef | null;
   }) => Promise<{ text: string }>;
   persistIndex: () => void;
@@ -53,10 +55,13 @@ export const movePiSession = (
   record.time.updated = Date.now();
   deps.persistIndex();
   const messageID = nextEngineId('msg');
+  const environmentMessageID = nextEngineId('msg');
+  const environmentText = `The environment you are running in is now:\n<env>\n  Working directory: ${record.directory}\n</env>`;
   deps.getLiveSession(record.id)?.sessionManager.appendCustomEntry('openchamber-location-switched', {
     id: messageID,
     directory: record.directory,
     previousDirectory,
+    environment: { id: environmentMessageID, text: environmentText },
   });
   const movedData: JsonObject = {
     sessionID: record.id,
@@ -70,12 +75,22 @@ export const movePiSession = (
     durableSessionID: record.id,
     id: eventIdForMessageID(messageID),
   });
+  deps.events.emit('session.instructions.updated', {
+    sessionID: record.id,
+    delta: { 'core/environment': createHash('sha256').update(environmentText).digest('hex') },
+    text: environmentText,
+  }, {
+    directory: record.directory,
+    durableSessionID: record.id,
+    id: eventIdForMessageID(environmentMessageID),
+  });
 };
 
 export const enqueueOrRunPiSynthetic = async (
   deps: SessionOperationDependencies,
   record: SessionRecord,
   body: JsonObject,
+  options?: { awaitTurn?: boolean },
 ): Promise<InboxItem> => {
   const id = asNonEmptyString(body.id) ?? nextEngineId('msg');
   const text = asNonEmptyString(body.text) ?? '';
@@ -109,19 +124,36 @@ export const enqueueOrRunPiSynthetic = async (
       id: eventIdForMessageID(inboxItem.id),
     });
     const triggerTurn = !live.busy && body.resume !== false;
+    let busyAt: number | undefined;
     if (triggerTurn) {
       live.busy = true;
-      record.time.busy = Date.now();
-      record.time.updated = Date.now();
+      busyAt = Date.now();
+      record.time.busy = busyAt;
+      record.time.updated = busyAt;
       deps.persistIndex();
     }
     const sendOpts = live.busy && !triggerTurn
       ? { triggerTurn: false, deliverAs: 'steer' as const }
       : { triggerTurn };
-    await live.session.sendCustomMessage(
+    const send = live.session.sendCustomMessage(
       { customType: 'openchamber-synthetic', content: text, display: true, details },
       sendOpts,
     );
+    if (triggerTurn && options?.awaitTurn === false) {
+      void send.catch((error) => {
+        console.warn('[pi-engine] Failed to start synthetic turn:', error instanceof Error ? error.message : String(error));
+        if (live.busy && record.time.busy === busyAt) {
+          live.busy = false;
+          delete record.time.busy;
+          record.time.idle = Date.now();
+          record.time.updated = Date.now();
+          deps.persistIndex();
+          void deps.drainNextInbox(record);
+        }
+      });
+    } else {
+      await send;
+    }
   }
   return inboxItem;
 };
@@ -241,10 +273,12 @@ export const compactPiSession = async (
     const prompt = [
       'Summarize only what the user and the assistant said and did.',
       'Preserve concrete decisions, file names, commands, errors, and unfinished work. Do not add new facts.',
-      '',
-      transcript || '(no prior conversation)',
     ].join('\n');
-    const generated = await deps.generateText({ prompt, model: record.model ?? null });
+    const generated = await deps.generateText({
+      prompt,
+      system: `Conversation to summarize:\n\n${transcript || '(no prior conversation)'}`,
+      model: record.model ?? null,
+    });
     const summary = generated.text.trim();
     if (!summary) throw new Error('Compaction summary was empty');
     live.sessionManager.appendCompaction(

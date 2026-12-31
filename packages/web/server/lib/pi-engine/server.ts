@@ -88,7 +88,7 @@ export const startPiEngineServer = async (options: StartPiEngineOptions): Promis
   const subagentRunner = createSubagentRunner(() => {
     if (!sessionsRef) throw new Error('Session runtime is not initialized');
     return sessionsRef;
-  }, events);
+  });
   const sessionDeps: Parameters<typeof PiSessionRuntime['prototype']['createSession']> extends never ? never : import('./session-runtime.js').SessionRuntimeDependencies = {
     agentDir,
     defaultDirectory,

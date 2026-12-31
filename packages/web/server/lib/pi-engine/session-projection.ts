@@ -288,6 +288,7 @@ export const projectEntriesToWireMessages = (options: ProjectMessagesOptions): J
   let pendingUserMeta: JsonObject | null = null;
   let pendingAssistantMetaID: string | null = null;
   const pendingSnapshotsByAssistantID = new Map<string, JsonObject>();
+  const pendingErrorsByAssistantID = new Map<string, JsonObject>();
   const pendingShellMetas: JsonObject[] = [];
 
   for (let entryIndex = 0; entryIndex < options.entries.length; entryIndex += 1) {
@@ -345,11 +346,21 @@ export const projectEntriesToWireMessages = (options: ProjectMessagesOptions): J
     if (entry.type === 'custom' && entry.customType === 'openchamber-assistant-meta' && isRecord(entry.data)) {
       const metaId = asNonEmptyString(entry.data.id) ?? undefined;
       const snapshot = isRecord(entry.data.snapshot) ? toJsonObject(entry.data.snapshot) : undefined;
+      const errorBody = asNonEmptyString(entry.data.errorResponseBody) ?? undefined;
+      const errorStatus = isNumber(entry.data.errorStatus) ? entry.data.errorStatus : undefined;
+      const capturedError = errorBody
+        ? parseProviderError(
+          errorBody,
+          'ProviderError',
+          errorStatus === undefined ? undefined : { status: errorStatus, body: errorBody },
+        )
+        : undefined;
       const named = metaId
         ? result.find((candidate) => candidate.type === 'assistant' && candidate.id === metaId)
         : undefined;
       if (named) {
         if (snapshot) named.snapshot = snapshot;
+        if (capturedError) named.error = capturedError;
       } else {
         let lastAssistant: JsonObject | undefined;
         for (let idx = result.length - 1; idx >= 0; idx -= 1) {
@@ -362,8 +373,10 @@ export const projectEntriesToWireMessages = (options: ProjectMessagesOptions): J
             assistantMetaRename.set(lastAssistant, snapshot ? 'snapshot' : 'end');
           }
           if (snapshot) lastAssistant.snapshot = snapshot;
-        } else if (snapshot && metaId) {
-          pendingSnapshotsByAssistantID.set(metaId, snapshot);
+          if (capturedError) lastAssistant.error = capturedError;
+        } else if (metaId && (snapshot || capturedError)) {
+          if (snapshot) pendingSnapshotsByAssistantID.set(metaId, snapshot);
+          if (capturedError) pendingErrorsByAssistantID.set(metaId, capturedError);
         } else if (metaId) {
           pendingAssistantMetaID = metaId;
         }
@@ -388,6 +401,16 @@ export const projectEntriesToWireMessages = (options: ProjectMessagesOptions): J
         const previousDirectory = asNonEmptyString(entry.data.previousDirectory);
         if (previousDirectory) moved.previous = { location: { directory: previousDirectory } };
         result.push(moved);
+        const environment = isRecord(entry.data.environment) ? entry.data.environment : null;
+        result.push({
+          id: (environment ? asNonEmptyString(environment.id) : null) ?? `${moved.id}-environment`,
+          type: 'system',
+          time: { created },
+          text: (environment ? asNonEmptyString(environment.text) : null)
+            ?? `The environment you are running in is now:\n<env>\n  Working directory: ${directory}\n</env>`,
+          description: 'Instructions updated: core/environment',
+          metadata: { notice: 'instructions', instructionSources: ['core/environment'] },
+        });
       }
       continue;
     }
@@ -468,6 +491,11 @@ export const projectEntriesToWireMessages = (options: ProjectMessagesOptions): J
       if (pendingSnapshot) {
         projected.snapshot = pendingSnapshot;
         pendingSnapshotsByAssistantID.delete(assistantID);
+      }
+      const pendingError = pendingErrorsByAssistantID.get(assistantID);
+      if (pendingError) {
+        projected.error = pendingError;
+        pendingErrorsByAssistantID.delete(assistantID);
       }
       result.push(projected);
       continue;

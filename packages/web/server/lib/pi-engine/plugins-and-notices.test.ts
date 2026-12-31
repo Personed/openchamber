@@ -151,6 +151,12 @@ describe('projection identity and attachments', () => {
     expect(shell?.id).toBe('msg_shell');
     expect(shell?.shellID).toBe('sh_1');
     expect(messages.find((message) => message.type === 'location-switched')?.id).toBe('msg_moved');
+    // The move also projects the core/environment system message the chat
+    // shows as the "Moved to <folder>" notice.
+    const movedNotice = messages.find((message) => message.type === 'system');
+    expect(movedNotice?.id).toBe('msg_moved-environment');
+    expect(movedNotice?.text).toContain('Working directory: /tmp/release-folder');
+    expect(movedNotice?.metadata).toEqual({ notice: 'instructions', instructionSources: ['core/environment'] });
     expect(messages.find((message) => message.type === 'compaction')?.id).toBe('msg_compact');
   });
 
@@ -160,6 +166,71 @@ describe('projection identity and attachments', () => {
       diagnostic: { requestId: 'verify-report-42' },
     });
     expect(parseProviderError(`422 ${body}`)).toEqual({
+      type: 'invalid_request_error',
+      message: 'Long provider message',
+      status: 422,
+      response: { body },
+    });
+  });
+
+  test('Pi folded provider error and captured body keep message, status, and diagnostics', () => {
+    const body = JSON.stringify({
+      error: { message: 'Long provider message', type: 'invalid_request_error' },
+      diagnostic: { requestId: 'verify-report-42' },
+    });
+    // What Pi puts in errorMessage: only {message,type} of the body survives.
+    const folded = `422: ${JSON.stringify({ message: 'Long provider message', type: 'invalid_request_error' })}`;
+    expect(parseProviderError(folded)).toEqual({
+      type: 'invalid_request_error',
+      message: 'Long provider message',
+      status: 422,
+      response: { body: JSON.stringify({ message: 'Long provider message', type: 'invalid_request_error' }) },
+    });
+    // The captured full body wins, so response details keep the diagnostic.
+    expect(parseProviderError(folded, 'ProviderError', { status: 422, body })).toEqual({
+      type: 'invalid_request_error',
+      message: 'Long provider message',
+      status: 422,
+      response: { body },
+    });
+  });
+
+  test('assistant meta error body is projected onto the assistant error', () => {
+    const timestamp = new Date(1_700_000_000_000).toISOString();
+    const body = JSON.stringify({
+      error: { message: 'Long provider message', type: 'invalid_request_error' },
+      diagnostic: { requestId: 'verify-report-42' },
+    });
+    const entriesRaw = [
+      {
+        type: 'message', id: 'e1', parentId: null, timestamp,
+        message: {
+          role: 'assistant', content: [], api: 'openai-completions', provider: 'perf',
+          model: 'stream-20000cps', stopReason: 'error',
+          errorMessage: `422: ${JSON.stringify({ message: 'Long provider message', type: 'invalid_request_error' })}`,
+          usage: {
+            input: 1, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 1,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          timestamp: 1_700_000_000_100,
+        },
+      },
+      {
+        type: 'custom', id: 'e2', parentId: 'e1', timestamp,
+        customType: 'openchamber-assistant-meta',
+        data: { id: 'msg_failed', errorResponseBody: body, errorStatus: 422 },
+      },
+    ];
+    /* SAFETY: entries mirror the Pi session entry shapes projection consumes. */
+    const entries = entriesRaw as SessionEntry[];
+    const messages = projectEntriesToWireMessages({
+      entries,
+      defaultAgent: 'build',
+      blobStore: new PiBlobStore(),
+    });
+    const assistant = messages.find((message) => message.type === 'assistant');
+    expect(assistant?.id).toBe('msg_failed');
+    expect(assistant?.error).toEqual({
       type: 'invalid_request_error',
       message: 'Long provider message',
       status: 422,
@@ -378,8 +449,12 @@ describe('synthetic, shell, and compaction identity', () => {
       await shellCompletion;
       expect(events.find((event) => event.type === 'session.shell.started')?.id).toBe('evt_shell_run');
 
-      engine.models.generateText = async ({ prompt }) => {
+      engine.models.generateText = async ({ prompt, system }) => {
         expect(prompt).toContain('Summarize only what the user and the assistant said and did.');
+        // The transcript is context (system), never part of the prompt, or the
+        // model answers the last transcript turn instead of summarizing.
+        expect(prompt).not.toContain('Verify plugin warm-up');
+        expect(system).toContain('Conversation to summarize:');
         return { text: 'The release checklist is complete.\nReview the changelog.' };
       };
       const compactionEnded = waitForEngineEvent(engine, 'session.compaction.ended');

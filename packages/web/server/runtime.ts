@@ -2637,7 +2637,7 @@ async function main(options: WebUiServerOptions = {}) {
     },
     onExtensionWaitsChanged: () => extensionWaitsRuntime.reconcile(),
     getOpenCodePluginDelivery, refreshManagedConfig: refreshManagedPluginConfig,
-    openCodeSharesFilesystem: openCodeLifecycleRuntime.sharesLocalFilesystem, isManagedOpenCode: () => !isExternalOpenCode && !ENV_SKIP_OPENCODE_START,
+    openCodeSharesFilesystem: () => piEngineBridge.isUsingInProcessEngine() || openCodeLifecycleRuntime.sharesLocalFilesystem(), isManagedOpenCode: () => !isExternalOpenCode && !ENV_SKIP_OPENCODE_START,
     getOpenCodePluginSecretSupport: () => !isExternalOpenCode && !ENV_SKIP_OPENCODE_START && !resolvedOpencodeBinarySource && !lastOpenCodeError ? null : getOpenCodePluginSecretSupport(),
     extensionNotificationChannels, guestNotifier: guestNotificationEmitter,
     surfaceViewerHeaders: (guestId, viewerId) => guestSurfaceRuntime?.viewerHeaders(guestId, viewerId) ?? null,

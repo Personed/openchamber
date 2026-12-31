@@ -91,29 +91,74 @@ const extractToolMetadata = <Result>(result: Result): JsonObject | undefined => 
   return stripToolFilesFromMetadata(isRecord(result.details) ? toJsonObject(result.details) : undefined);
 };
 
+export interface CapturedProviderError {
+  status: number;
+  body: string;
+}
+
+const capturedProviderErrors = new Map<string, CapturedProviderError>();
+
+export const captureProviderErrorBody = (sessionID: string, status: number, body: string): void => {
+  const trimmed = body.trim();
+  if (trimmed) capturedProviderErrors.set(sessionID, { status, body: trimmed.slice(0, 16_000) });
+};
+
+export const peekCapturedProviderError = (sessionID: string): CapturedProviderError | undefined =>
+  capturedProviderErrors.get(sessionID);
+
+export const clearCapturedProviderError = (sessionID: string): void => {
+  capturedProviderErrors.delete(sessionID);
+};
+
+export const assistantMetaData = (id: string, stopReason: string, sessionID: string): JsonObject => {
+  const captured = stopReason === 'error' ? peekCapturedProviderError(sessionID) : undefined;
+  const data: JsonObject = { id };
+  if (captured) {
+    data.errorResponseBody = captured.body;
+    data.errorStatus = captured.status;
+  }
+  return data;
+};
+
+const providerErrorFromBody = (
+  body: string,
+  fallbackType: string,
+  status: number | undefined,
+): JsonObject | null => {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    if (!isRecord(parsed)) return null;
+    const inner = isRecord(parsed.error) ? parsed.error : parsed;
+    if (!isString(inner.message) || !inner.message) return null;
+    const error: JsonObject = {
+      type: isString(inner.type) && inner.type ? inner.type : fallbackType,
+      message: inner.message,
+      response: { body },
+    };
+    if (status !== undefined) error.status = status;
+    return error;
+  } catch {
+    return null;
+  }
+};
+
 export const parseProviderError = (
   rawMessage: string,
   fallbackType = 'ProviderError',
+  captured?: CapturedProviderError,
 ): JsonObject => {
+  if (captured) {
+    const fromCaptured = providerErrorFromBody(captured.body, fallbackType, captured.status);
+    if (fromCaptured) return fromCaptured;
+  }
   const message = rawMessage || 'Request failed';
   const jsonStart = message.indexOf('{');
   if (jsonStart >= 0) {
     const candidate = message.slice(jsonStart).trim();
-    try {
-      const parsed: unknown = JSON.parse(candidate);
-      if (isRecord(parsed) && isRecord(parsed.error) && isString(parsed.error.message)) {
-        const error: JsonObject = {
-          type: isString(parsed.error.type) ? parsed.error.type : fallbackType,
-          message: parsed.error.message,
-          response: { body: candidate },
-        };
-        const statusMatch = message.slice(0, jsonStart).match(/\b([1-5]\d\d)\b/);
-        if (statusMatch?.[1]) error.status = Number.parseInt(statusMatch[1], 10);
-        return error;
-      }
-    } catch {
-      void 0;
-    }
+    const statusMatch = message.slice(0, jsonStart).match(/\b([1-5]\d\d)\b/);
+    const status = statusMatch?.[1] ? Number.parseInt(statusMatch[1], 10) : undefined;
+    const fromCandidate = providerErrorFromBody(candidate, fallbackType, status);
+    if (fromCandidate) return fromCandidate;
   }
   return { type: fallbackType, message };
 };
@@ -444,6 +489,7 @@ export class PiEventHub {
       switch (event.type) {
         case 'agent_start':
           lastErrorMessage = undefined;
+          clearCapturedProviderError(options.sessionID);
           touchedFiles.clear();
           this.emit('session.execution.started', {
             sessionID: options.sessionID,
@@ -475,7 +521,11 @@ export class PiEventHub {
                 sessionID: options.sessionID,
                 assistantMessageID: step.assistantMessageID,
                 finish: event.message.stopReason === 'aborted' ? 'unknown' : 'error',
-                error: parseProviderError(errorMsg, event.message.stopReason === 'aborted' ? 'MessageAbortedError' : 'ProviderError'),
+                error: parseProviderError(
+                  errorMsg,
+                  event.message.stopReason === 'aborted' ? 'MessageAbortedError' : 'ProviderError',
+                  event.message.stopReason === 'error' ? peekCapturedProviderError(options.sessionID) : undefined,
+                ),
                 cost,
                 tokens: {
                   input: tokens.input,
@@ -485,6 +535,7 @@ export class PiEventHub {
                 },
               }, { directory: options.directory, durableSessionID: options.sessionID });
             } else {
+              clearCapturedProviderError(options.sessionID);
               this.emit('session.step.ended', {
                 sessionID: options.sessionID,
                 assistantMessageID: step.assistantMessageID,
@@ -669,7 +720,7 @@ export class PiEventHub {
           } else if (lastErrorMessage) {
             this.emit('session.execution.failed', {
               sessionID: options.sessionID,
-              error: parseProviderError(lastErrorMessage),
+              error: parseProviderError(lastErrorMessage, 'ProviderError', peekCapturedProviderError(options.sessionID)),
             }, { directory: options.directory, durableSessionID: options.sessionID });
             options.onRunSettled?.('failed', lastErrorMessage);
           } else {
@@ -678,6 +729,7 @@ export class PiEventHub {
             }, { directory: options.directory, durableSessionID: options.sessionID });
             options.onRunSettled?.('succeeded');
           }
+          clearCapturedProviderError(options.sessionID);
           break;
         }
 

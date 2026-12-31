@@ -49,6 +49,11 @@ const parseModelRef = <Raw>(raw: Raw): SessionWireModelRef | undefined => {
   return variant ? { providerID, id, variant } : { providerID, id };
 };
 
+const sessionNotFound = (res: Response, sessionID: string): void => {
+  const message = `Session ${sessionID} not found`;
+  res.status(404).json({ _tag: 'SessionNotFoundError', sessionID, message, error: message });
+};
+
 export const handleSessionHttpRequest = async (
   runtime: PiSessionRuntime,
   req: Request,
@@ -172,7 +177,7 @@ export const handleSessionHttpRequest = async (
     const sessionID = decodeURIComponent(sessionIdMatch[1] ?? '');
     const record = runtime.getRecord(sessionID);
     if (!record) {
-      res.status(404).json({ error: `Session ${sessionID} not found` });
+      sessionNotFound(res, sessionID);
       return true;
     }
     if (req.method === 'GET') {
@@ -203,7 +208,7 @@ export const handleSessionHttpRequest = async (
     const subPath = sessionActionMatch[2] ?? '';
     const record = runtime.getRecord(sessionID);
     if (!record) {
-      res.status(404).json({ error: `Session ${sessionID} not found` });
+      sessionNotFound(res, sessionID);
       return true;
     }
     const sessionLoc = { directory: record.directory };
@@ -405,7 +410,7 @@ export const handleSessionHttpRequest = async (
       if (record.model) projectOpts.defaultModel = record.model;
       const found = projectEntriesToWireMessages(projectOpts).find((m) => m.id === msgID);
       if (!found) {
-        res.status(404).json({ error: 'Message not found' });
+        res.status(404).json({ _tag: 'MessageNotFoundError', sessionID, messageID: msgID, message: 'Message not found', error: 'Message not found' });
         return true;
       }
       res.json({ location: sessionLoc, data: found });
@@ -462,20 +467,16 @@ export const handleSessionHttpRequest = async (
       }
       const from = asNonEmptyString(req.query?.from) ?? undefined;
       const to = asNonEmptyString(req.query?.to) ?? undefined;
-      if (from || to) {
-        const range = resolveTurnSnapshotRange(messages, from, to);
-        if (!range) {
-          res.json({ location: sessionLoc, data: [] });
-          return true;
-        }
-        const endTree = range.end ?? (await captureGitTree(record.directory));
-        res.json({
-          location: sessionLoc,
-          data: endTree ? await diffGitTrees(record.directory, range.start, endTree, context) : [],
-        });
+      const range = resolveTurnSnapshotRange(messages, from, to);
+      if (!range) {
+        res.json({ location: sessionLoc, data: [] });
         return true;
       }
-      res.json({ location: sessionLoc, data: await runtime.computeGitDiff(record.directory) });
+      const endTree = range.end ?? (await captureGitTree(record.directory));
+      res.json({
+        location: sessionLoc,
+        data: endTree ? await diffGitTrees(record.directory, range.start, endTree, context) : [],
+      });
       return true;
     }
 
@@ -502,7 +503,7 @@ export const handleSessionHttpRequest = async (
     const subPath = expSessionMatch[2] ?? '';
     const record = runtime.getRecord(sessionID);
     if (!record) {
-      res.status(404).json({ error: `Session ${sessionID} not found` });
+      sessionNotFound(res, sessionID);
       return true;
     }
     const sessionLoc = { directory: record.directory };

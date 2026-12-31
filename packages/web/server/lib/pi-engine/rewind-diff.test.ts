@@ -249,6 +249,49 @@ describe('rewind and turn diff over HTTP', () => {
       expect(diffByFile.get('a.txt')?.additions).toBe(1);
       expect(String(diffByFile.get('a.txt')?.patch)).not.toContain('outside');
       expect(diffByFile.get('notes.txt')?.status).toBe('added');
+
+      // Without from/to the diff is the last turn's, not the working tree's:
+      // a file added outside the turn stays out of it too.
+      fs.writeFileSync(path.join(workDir, 'outside.txt'), 'outside\n');
+      const lastTurn = await fetch(`${engine.url}/api/session/${sessionID}/diff`);
+      expect(lastTurn.status).toBe(200);
+      const lastTurnFiles: Array<{ file: string; patch: string }> = (await lastTurn.json()).data;
+      expect(lastTurnFiles).toEqual(diffData);
+      expect(lastTurnFiles.map((d) => d.file).sort()).toEqual(['a.txt', 'notes.txt']);
+      expect(String(lastTurnFiles.find((d) => d.file === 'a.txt')?.patch)).not.toContain('outside');
+
+      // A turn captured with snapshots off has no snapshot range, so its
+      // diff is empty even though the working tree is dirty.
+      const noSnapshotID = await createSession(engine, workDir);
+      const noSnapshotRecord = engine.sessions.getRecord(noSnapshotID);
+      expect(noSnapshotRecord).toBeTruthy();
+      if (noSnapshotRecord) {
+        const live = await engine.sessions.ensureLiveSession(noSnapshotRecord);
+        live.sessionManager.appendCustomEntry('openchamber-user-meta', { id: 'msg_user2', payload: { text: 'edit' } });
+        live.sessionManager.appendMessage({ role: 'user', content: 'edit', timestamp: Date.now() });
+        live.sessionManager.appendMessage({
+          role: 'assistant',
+          content: [{ type: 'text', text: 'done' }],
+          api: 'openai-completions',
+          provider: 'openai',
+          model: 'test-model',
+          usage: {
+            input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          stopReason: 'stop',
+          timestamp: Date.now(),
+        });
+      }
+      const noSnapshot = await fetch(`${engine.url}/api/session/${noSnapshotID}/diff`);
+      expect(noSnapshot.status).toBe(200);
+      expect((await noSnapshot.json()).data).toEqual([]);
+
+      // A missing session answers with the tagged error the SDK client
+      // maps to 404; a plain { error } body loses the status entirely.
+      const missing = await fetch(`${engine.url}/api/session/ses_missing`);
+      expect(missing.status).toBe(404);
+      expect(await missing.json()).toMatchObject({ _tag: 'SessionNotFoundError', sessionID: 'ses_missing' });
     } finally {
       await engine.stop();
     }
