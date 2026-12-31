@@ -918,8 +918,7 @@ describe('relay probe while the runtime is on the relay', () => {
       Object.defineProperty(window, 'setTimeout', { value: (handler: () => void, delay?: number, ...args: unknown[]) => timer(handler, delay === 4000 || delay === 10000 ? 0 : delay, ...args) });
       // runtimeFetch retries a network reset through a restart window
       // (750ms + 1.5s + 3s) inside each of the caller's own attempts.
-      globalThis.setTimeout = ((handler: () => void, delay?: number, ...args: unknown[]) =>
-        globalTimer(handler, delay === 750 || delay === 1500 || delay === 3000 ? 0 : delay, ...args)) as typeof setTimeout;
+      Object.defineProperty(globalThis, 'setTimeout', { value: (handler: () => void, delay?: number, ...args: unknown[]) => globalTimer(handler, delay === 750 || delay === 1500 || delay === 3000 ? 0 : delay, ...args) });
       const key = `relay:${liveRelay.serverId}@${liveRelay.relayUrl}`;
       let status: number | null = null;
       const relay = connectThroughRuntimeTunnel(async () => {
