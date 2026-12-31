@@ -201,6 +201,26 @@ describe("pages of one browser", { concurrency: true }, () => {
     }
   })
 
+  test("text matching accepts the authored label under a text-transform", async (t) => {
+    const browser = await sharedBrowser(t)
+    if (!browser) return
+    const page = await browser.newPage()
+    try {
+      // Section captions render uppercase through CSS while scenarios name
+      // the label as authored; a custom label keeps its own case.
+      await page.evaluate(`document.body.innerHTML = '<button style="text-transform:uppercase">Chats</button><button>Review</button>'`)
+      const count = (target) => page.evaluate(`${page.query(target)}.length`)
+      assert.equal(await count({ selector: "button", text: "Chats", exact: true }), 1)
+      assert.equal(await count({ selector: "button", text: "CHATS", exact: true }), 1)
+      assert.equal(await count({ selector: "button", text: "Chats", exact: true, inView: true }), 1)
+      assert.equal(await count({ selector: "button", text: "chats", exact: true }), 0)
+      assert.equal(await count({ selector: "button", text: "Review", exact: true }), 1)
+      assert.equal(await count({ selector: "button", text: "REVIEW", exact: true }), 0)
+    } finally {
+      await page.dispose()
+    }
+  })
+
   test("toast dismissal uses Close and is harmless when no notice is present", async (t) => {
     const browser = await sharedBrowser(t)
     if (!browser) return

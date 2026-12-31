@@ -7,7 +7,7 @@ import { getReadableThemeColors } from '@/lib/theme/readableColors';
 
 import { useHostTypography } from './useHostTypography.ts';
 
-const RADIUS_REM = 0.5625;
+const RADIUS_REM = 0.625;
 
 export const useHostTheme = (): HostReadyContext['theme'] => {
   const { currentTheme } = useThemeSystem();

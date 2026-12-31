@@ -66,7 +66,7 @@ export function SettingsMachinePicker({ area }: { area: SettingsTargetArea }) {
         <TooltipTrigger asChild>
           <DropdownMenuTrigger asChild>
             <button type="button" aria-label={t(PICKER_HINT_KEYS[area], { machine: name })} className={cn(
-              'oc-row-icon-button after:absolute after:top-auto! after:bottom-0! -my-0.5 -me-1 inline-flex min-w-0 items-center gap-1 rounded-md px-1 py-0.5 normal-case tracking-normal font-normal text-muted-foreground outline-hidden',
+              'oc-row-icon-button after:absolute after:top-auto! after:bottom-0! -my-0.5 -me-1 inline-flex min-w-0 items-center gap-1 rounded-md px-1 py-0.5 text-[length:var(--text-ui-label)] normal-case tracking-normal font-normal text-muted-foreground outline-hidden',
               'oc-control-focus hover:text-foreground focus-visible:text-foreground data-[popup-open]:text-foreground',
             )}>
               <MachineLabel machine={machine} name={name} />
@@ -106,7 +106,7 @@ export function SettingsNavGroup({ group, first, children }: {
   return (
     <div className="space-y-0.5">
       <div className={cn(
-        'flex items-center justify-between gap-1 px-3 pb-1 typography-ui-label font-medium text-muted-foreground sm:px-2 sm:pb-0.5',
+        'oc-section-caption flex items-center justify-between gap-1 px-3 pb-1 sm:px-2 sm:pb-0.5',
         first ? 'pt-1' : 'pt-4 sm:pt-3',
       )}>
         {area && hasMachines ? (

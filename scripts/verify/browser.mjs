@@ -42,13 +42,18 @@ const FIND_ELEMENTS = `(selector, text, exact, all, inView, pathText) => {
     const style = getComputedStyle(element)
     return style.visibility !== "hidden" && style.display !== "none" && element.checkVisibility({ opacityProperty: true, visibilityProperty: true })
   }
+  // A caption styled with text-transform renders "CHATS" for the label a
+  // scenario names ("Chats"): the transform is presentation, so text matches
+  // the rendered form or the authored one. Case still counts in both, so a
+  // custom label keeps its own spelling.
+  const authored = (element) => normalize((element.textContent ?? "").trim().replace(/\\s+/g, " "))
   const matches = []
   for (const element of ${DEEP_QUERY}(selector)) {
-    const content = normalize((element.innerText ?? element.textContent ?? "").trim())
-    if (text !== null && (exact ? content !== text : !content.includes(text))) continue
+    const rendered = normalize((element.innerText ?? element.textContent ?? "").trim())
+    if (text !== null && ![rendered, authored(element)].some((content) => exact ? content === text : content.includes(text))) continue
     if (!all && !visible(element)) continue
     if (inView) {
-      const holds = (node) => node.getClientRects().length > 0 && normalize(node.innerText ?? "").includes(text)
+      const holds = (node) => node.getClientRects().length > 0 && (normalize(node.innerText ?? "").includes(text) || authored(node).includes(text))
       const holders = text === null ? [element] : [element, ...element.querySelectorAll("*")].filter((node) => holds(node) && ![...node.children].some(holds))
       const visibleBox = (node) => {
         const rect = node.getBoundingClientRect()

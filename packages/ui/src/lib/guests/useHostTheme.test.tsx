@@ -45,7 +45,7 @@ const render = (corners?: number) => act(async () => {
 beforeEach(() => {
   sent = [];
   document.documentElement.style.fontSize = '16px';
-  document.documentElement.style.setProperty('--radius', 'calc(0.5625rem * 1)');
+  document.documentElement.style.setProperty('--radius', 'calc(0.625rem * 1)');
   root = createRoot(document.body.appendChild(document.createElement('div')));
 });
 
@@ -65,12 +65,12 @@ afterAll(async () => {
 
 test('a frame gets the app radius in pixels, not in its own smaller rem', async () => {
   await render();
-  expect(sent.at(-1)?.tokens).toMatchObject({ radius: '9px', fontSize: '14px' });
+  expect(sent.at(-1)?.tokens).toMatchObject({ radius: '10px', fontSize: '14px' });
 });
 
 test('a theme switch sends its own corners from the first render', async () => {
   await render();
-  for (const [corners, radius] of [[2, '18px'], [0.5, '4.5px'], [0, '0px']] as const) {
+  for (const [corners, radius] of [[2, '20px'], [0.5, '5px'], [0, '0px']] as const) {
     sent = [];
     await render(corners);
     expect(new Set(sent.map((theme) => theme.tokens.radius))).toEqual(new Set([radius]));
@@ -79,10 +79,10 @@ test('a theme switch sends its own corners from the first render', async () => {
 
 test('the radius follows the interface size together with the corners', async () => {
   await render(1.5);
-  expect(sent.at(-1)?.tokens.radius).toBe('13.5px');
+  expect(sent.at(-1)?.tokens.radius).toBe('15px');
   await act(async () => {
     document.documentElement.style.fontSize = '20px';
     useUIStore.setState({ fontSize: originalFontSize + 25 });
   });
-  expect(sent.at(-1)?.tokens).toMatchObject({ radius: '16.88px', fontSize: '17.5px' });
+  expect(sent.at(-1)?.tokens).toMatchObject({ radius: '18.75px', fontSize: '17.5px' });
 });

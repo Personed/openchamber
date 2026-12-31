@@ -102,7 +102,7 @@ export function useComposerControls({
 
     const footerGapClass = 'gap-x-1.5 gap-y-0';
 
-    const footerPaddingClass = isMobile ? 'px-1.5 py-1.5' : (isVSCode ? 'px-1.5 py-1' : 'px-2.5 pt-1.5 pb-[9px]');
+    const footerPaddingClass = isMobile ? 'px-1.5 py-1.5' : (isVSCode ? 'px-1.5 py-1' : 'px-3 pt-2 pb-2');
 
     const buttonSizeClass = isMobile ? 'h-8 w-8' : (isVSCode ? 'h-5 w-5' : 'h-6 w-6');
 
@@ -112,7 +112,7 @@ export function useComposerControls({
 
     const iconSizeClass = isMobile ? 'h-[18px] w-[18px]' : 'h-4 w-4';
 
-    const iconButtonBaseClass = 'oc-control-focus flex cursor-pointer items-center justify-center rounded-md text-[var(--oc-text-intermediate)] outline-none enabled:hover:text-foreground focus-visible:text-foreground data-[popup-open]:text-foreground flex-shrink-0 disabled:cursor-not-allowed';
+    const iconButtonBaseClass = 'oc-control-focus flex cursor-pointer items-center justify-center rounded-full text-[var(--oc-text-intermediate)] outline-none transition-colors motion-reduce:transition-none enabled:hover:text-foreground focus-visible:text-foreground data-[popup-open]:text-foreground flex-shrink-0 disabled:cursor-not-allowed';
 
     const footerIconButtonClass = cn(iconButtonBaseClass, buttonSizeClass);
 

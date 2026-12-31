@@ -173,8 +173,8 @@ values degenerates into.
 
 Rows are grouped into **sections**, one component each, composed in order by
 `WorkStatusPanel`. On desktop each section is a card (`WorkStatusCard`): a
-flat `oc-tile` one tone step above the chat background, its caption a muted word inside
-the card's top line with no icon, cards parted by 8px. The gap is a
+flat `oc-tile` one tone step above the chat background, its caption a muted micro caption inside
+the card's top line with no icon, cards parted by 6px. The gap is a
 `:not(:first-child)` CSS rule rather than a prop, because every section renders
 conditionally; passing "am I first?" down would mean each one tracking what the
 sections above it decided to render. The phone keeps its captions above toned

@@ -11,7 +11,7 @@ const theme: HostTheme = {
     elevatedForeground: '#111', active: '#e5e5e5', selectionForeground: '#111',
     success: '#16a34a', warning: '#d97706', error: '#dc2626', info: '#2563eb',
     primaryText: '#123456', errorText: '#654321', warningText: '#112233', successText: '#445566', infoText: '#778899',
-    font: 'sans-serif', mono: 'monospace', radius: '9px',
+    font: 'sans-serif', mono: 'monospace', radius: '10px',
   },
 };
 

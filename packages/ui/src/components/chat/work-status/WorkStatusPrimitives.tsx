@@ -15,19 +15,19 @@ import { WorkStatusTouchContext } from './touchContext';
 
 
 const TOUCH_SECTION_CLASS = 'flex flex-col [&:not(:first-child)]:mt-5';
-const CARD_CLASS = 'oc-tile flex flex-col rounded-xl p-1 *:shrink-0 [&:not(:first-child)]:mt-2';
+const CARD_CLASS = 'oc-tile flex flex-col rounded-[var(--oc-radius-panel)] p-1 *:shrink-0 [&:not(:first-child)]:mt-1.5';
 
-const HEADING_CLASS = 'text-[0.8125rem] font-medium text-[var(--oc-text-intermediate)]';
-const TOUCH_HEADING_CLASS = 'typography-meta font-medium text-[var(--oc-text-intermediate)]';
+const HEADING_CLASS = 'oc-section-caption text-[var(--oc-text-intermediate)]';
+const TOUCH_HEADING_CLASS = 'oc-section-caption text-[var(--oc-text-intermediate)]';
 const HEADING_HOVER_CLASS = 'group-has-[>[aria-expanded]:hover]/section:text-foreground';
 const CHEVRON_CLASS = cn('shrink-0 text-muted-foreground transition-[color,transform] duration-150 motion-reduce:transition-none', HEADING_HOVER_CLASS);
 const SUMMARY_CLASS = 'min-w-0 max-w-[60%] truncate text-end tabular-nums';
 const TITLE_BESIDE_SUMMARY_CLASS = 'max-w-[60%] shrink-0';
-const SUMMARY_DESKTOP_CLASS = 'text-[0.8125rem] text-muted-foreground';
+const SUMMARY_DESKTOP_CLASS = 'typography-micro text-muted-foreground';
 const SUMMARY_TOUCH_CLASS = 'typography-meta text-muted-foreground';
 
 const TouchCard: React.FC<{ children: React.ReactNode }> = ({ children }) => (
-  <div className="flex flex-col rounded-xl bg-foreground/[0.03] py-0.5">{children}</div>
+  <div className="flex flex-col rounded-[var(--oc-radius-panel)] bg-foreground/[0.03] py-0.5">{children}</div>
 );
 
 const WorkStatusCard: React.FC<{
@@ -90,6 +90,7 @@ export const WorkStatusSection: React.FC<{
 export const WorkStatusCollapsibleSection: React.FC<{
   id: string;
   title: string;
+  plainTitle?: boolean;
   icon?: IconName;
   iconNode?: React.ReactNode;
   iconColor?: string;
@@ -101,7 +102,7 @@ export const WorkStatusCollapsibleSection: React.FC<{
   collapsedContent?: React.ReactNode;
   hold?: boolean;
   children: React.ReactNode;
-}> = ({ id, title, icon, iconNode, iconColor, summary, titleAction, action, actionLayout = 'inline', defaultExpanded = false, collapsedContent, hold = false, children }) => {
+}> = ({ id, title, plainTitle = false, icon, iconNode, iconColor, summary, titleAction, action, actionLayout = 'inline', defaultExpanded = false, collapsedContent, hold = false, children }) => {
   const titleId = React.useId();
   const summaryId = React.useId();
   const stored = useUIStore(
@@ -127,7 +128,7 @@ export const WorkStatusCollapsibleSection: React.FC<{
               className="oc-control-focus absolute inset-0 rounded-md"
             />
             <div className="pointer-events-none relative flex min-w-0 flex-1 items-center gap-1 px-1.5 text-start">
-              <span id={titleId} className={cn(HEADING_CLASS, 'min-w-0 truncate transition-colors', hasSummary && TITLE_BESIDE_SUMMARY_CLASS, HEADING_HOVER_CLASS)}>{title}</span>
+              <span id={titleId} className={cn(HEADING_CLASS, 'min-w-0 truncate transition-colors', plainTitle && 'normal-case tracking-normal', hasSummary && TITLE_BESIDE_SUMMARY_CLASS, HEADING_HOVER_CLASS)}>{title}</span>
               <Icon
                 name="arrow-right-s"
                 aria-hidden
@@ -171,7 +172,7 @@ export const WorkStatusCollapsibleSection: React.FC<{
                 style={iconColor ? { color: iconColor } : undefined}
               />
             ) : null)}
-            <span id={titleId} className={cn(TOUCH_HEADING_CLASS, 'min-w-0 truncate transition-colors', hasSummary && TITLE_BESIDE_SUMMARY_CLASS, HEADING_HOVER_CLASS)}>{title}</span>
+            <span id={titleId} className={cn(TOUCH_HEADING_CLASS, 'min-w-0 truncate transition-colors', plainTitle && 'normal-case tracking-normal', hasSummary && TITLE_BESIDE_SUMMARY_CLASS, HEADING_HOVER_CLASS)}>{title}</span>
             {titleAction ? (
               <span className="pointer-events-auto -ms-1.5 inline-flex shrink-0 items-center">
                 {titleAction}
@@ -273,7 +274,7 @@ export const WorkStatusRow: React.FC<RowProps> = ({
     'flex w-full text-start text-muted-foreground',
     twoLines ? 'items-start' : 'items-center',
     touch
-      ? cn('min-h-11 gap-3 rounded-xl px-2.5', twoLines && 'py-1.5')
+      ? cn('min-h-11 gap-3 rounded-[var(--oc-radius-tile)] px-2.5', twoLines && 'py-1.5')
       : cn('gap-2 rounded-md px-1.5', twoLines ? 'py-[3px]' : wrapValue ? 'min-h-[1.625rem]' : 'h-[1.625rem]'),
     wrapValue && 'flex-wrap gap-y-0',
     className,

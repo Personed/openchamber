@@ -23,7 +23,7 @@ const AddProjectButton: React.FC = () => {
       <button
         type="button"
         onClick={(event) => { event.stopPropagation(); sessionEvents.requestDirectoryDialog(); }}
-        className="absolute inset-e-0.5 top-1/2 z-10 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:text-foreground oc-control-focus outline-none"
+        className="absolute inset-e-0.5 top-1/2 z-10 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-colors motion-reduce:transition-none hover:text-foreground oc-control-focus outline-none"
         aria-label={label}
       >
         <Icon name="add" className="h-4 w-4" />
@@ -65,18 +65,18 @@ export const SessionSidebarActivityHeader: React.FC<{
       type="button"
       onClick={onToggle}
       data-row-drag=""
-      className={cn('group flex w-full items-center gap-1 py-1 ps-4 text-start oc-control-focus outline-none', chats || timeline ? 'pe-10' : 'pe-3.5')}
+      className={cn('group flex w-full items-center gap-1 pb-1 pt-2 ps-4 text-start oc-control-focus outline-none', chats || timeline ? 'pe-10' : 'pe-3.5')}
       aria-expanded={!collapsed}
       aria-label={pagesAction}
     >
-      <span className="min-w-0 truncate typography-ui-label font-medium text-muted-foreground group-hover:text-foreground" dir="auto">
+      <span className={cn('oc-section-caption min-w-0 truncate transition-colors motion-reduce:transition-none group-hover:text-foreground', label !== undefined && 'normal-case tracking-normal')} dir="auto">
         {label ?? (isBuiltinActivityKey(activityKey) ? t(ACTIVITY_TITLE_KEY[activityKey]) : '')}
       </span>
       {preview ? <PreviewMark /> : null}
       <Icon
         name={collapsed ? 'arrow-right-s' : 'arrow-down-s'}
         className={cn(
-          'h-3.5 w-3.5 text-muted-foreground group-hover:text-foreground',
+          'h-3 w-3 shrink-0 text-muted-foreground/75 transition-colors motion-reduce:transition-none group-hover:text-foreground',
           collapsed || alwaysShowActions ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100',
         )}
       />
@@ -92,7 +92,7 @@ export const SessionSidebarActivityHeader: React.FC<{
     {chats ? <button
       type="button"
       onClick={(event) => { event.stopPropagation(); onNewChat(); }}
-      className={cn('absolute inset-e-0.5 top-1/2 z-10 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:text-foreground oc-control-focus outline-none', alwaysShowActions ? 'opacity-100' : 'opacity-0 pointer-events-none group-hover/chats:opacity-100 group-hover/chats:pointer-events-auto group-has-[:focus-visible]/chats:opacity-100 group-has-[:focus-visible]/chats:pointer-events-auto')}
+      className={cn('absolute inset-e-0.5 top-1/2 z-10 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-colors motion-reduce:transition-none hover:text-foreground oc-control-focus outline-none', alwaysShowActions ? 'opacity-100' : 'opacity-0 pointer-events-none group-hover/chats:opacity-100 group-hover/chats:pointer-events-auto group-has-[:focus-visible]/chats:opacity-100 group-has-[:focus-visible]/chats:pointer-events-auto')}
       aria-label={t('sessions.sidebar.header.actions.newSession')}
     >
       <Icon name="add" className="h-4 w-4" />
@@ -116,17 +116,17 @@ export const SessionSidebarCaption: React.FC<{
       type="button"
       onClick={onToggle}
       data-row-drag=""
-      className={cn('group flex w-full items-center gap-1 py-1 ps-4 text-start oc-control-focus outline-none', addsProjects ? 'pe-10' : 'pe-3.5')}
+      className={cn('group flex w-full items-center gap-1 pb-1 pt-2 ps-4 text-start oc-control-focus outline-none', addsProjects ? 'pe-10' : 'pe-3.5')}
       aria-expanded={!collapsed}
     >
-      <span className="min-w-0 truncate typography-ui-label font-medium text-muted-foreground group-hover:text-foreground" dir="auto">
+      <span className={cn('oc-section-caption min-w-0 truncate transition-colors motion-reduce:transition-none group-hover:text-foreground', label !== undefined && 'normal-case tracking-normal')} dir="auto">
         {label ?? t('sessions.sidebar.activity.projectsTitle')}
       </span>
       {preview ? <PreviewMark /> : null}
       <Icon
         name={collapsed ? 'arrow-right-s' : 'arrow-down-s'}
         className={cn(
-          'h-3.5 w-3.5 text-muted-foreground group-hover:text-foreground',
+          'h-3 w-3 shrink-0 text-muted-foreground/75 transition-colors motion-reduce:transition-none group-hover:text-foreground',
           collapsed || alwaysShowActions ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100',
         )}
       />

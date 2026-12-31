@@ -386,7 +386,7 @@ no Shift.
 - The drawer has one gutter, 12px on both sides, the New chat button's: the
   header's buttons, the search field, the section headers, the rows and the
   footer all end there. Captions (the zones and Projects) are the desktop's
-  bare muted word with its chevron after it, always shown; a project header
+  muted micro caption with its chevron after it, always shown; a project header
   puts its icon in the column of the rows' chevrons and states and its label
   at the rows' size and medium weight (maintainer, 2026-10-29). Headers are
   40px tall for a thumb. Rows are rounded tiles, as on the desktop, not
@@ -1010,7 +1010,7 @@ the same Mark all as read.
   folds the projects one by one. One-line rows (sessions, works, drafts,
   runs) take 5px of vertical padding (a 30px row) and two-line rows 6px, so the one-line
   list reads denser (maintainer, 2026-10-28).
-  A zone's label is a bare muted word at the row's size, with no icon, and
+  A zone's label is a bare muted micro caption (uppercase for built-in labels; user-defined section names keep their own case), with no icon, and
   the widest gap above it (16px: with the user's sections there are more of
   them, and 20px left wide empty bands, maintainer 2026-11-01); its chevron follows the word, always while
   the zone is closed and on hover while it is open. At a project's weight

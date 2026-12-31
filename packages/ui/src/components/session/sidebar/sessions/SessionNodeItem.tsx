@@ -399,10 +399,10 @@ function SessionNodeItemComponent(props: SessionNodeItemProps): React.ReactNode 
                 onClick={interactions.handleRowBackgroundClick}
                 style={{ paddingInlineStart: isTwoLineRow ? sessionDetailedRowPaddingLeft(depth) : sessionTreeRowPaddingLeft(depth) }}
                 className={cn(
-                  'group relative my-0.5 flex cursor-pointer items-center rounded-md pe-2.5',
+                  'group relative my-px flex cursor-pointer items-center rounded-lg pe-2.5 transition-colors duration-150 motion-reduce:transition-none',
                   !isTwoLineRow && 'gap-1.5',
                   isTwoLineRow ? 'py-1.5' : 'py-[5px]',
-                  !(isRowSelected || (isHighlighted && !repeat)) && 'hover:bg-interactive-hover/60',
+                  !(isRowSelected || (isHighlighted && !repeat)) && 'hover:bg-interactive-hover/70',
                   (isRowSelected || (isHighlighted && !repeat)) && 'oc-selected text-interactive-selection-foreground',
                   isHighlighted && !repeat && !isRowSelected && 'session-row-raised',
                   isRowSelected && 'ring-1 ring-inset ring-border',

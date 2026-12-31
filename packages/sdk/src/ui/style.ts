@@ -45,10 +45,10 @@ const primaryText = v('primary-text', 'inherit');
 const errorText = v('error-text', 'inherit');
 const font = v('font-sans', 'inherit');
 const mono = v('font-mono', 'monospace');
-const radius = v('radius', '9px');
-const controlRadius = `calc(${radius} - 2px)`;
-const smallRadius = `calc(${radius} - 4px)`;
-const scaledRadius = (px: number): string => `calc(${radius} * ${px} / 9)`;
+const radius = v('radius', '10px');
+const controlRadius = `calc(${radius} * 7 / 10)`;
+const smallRadius = `calc(${radius} * 5 / 10)`;
+const scaledRadius = (px: number): string => `calc(${radius} * ${px} / 10)`;
 
 const mixAmount = (color: string, amount: string, base = 'transparent'): string => (
   `color-mix(in srgb, ${color} ${amount}, ${base})`

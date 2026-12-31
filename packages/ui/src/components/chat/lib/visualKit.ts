@@ -40,7 +40,7 @@ export function kitVariables(theme: Theme) {
 const rem = (amount: number) => `calc(var(--oc-rem,1rem) * ${amount})`;
 const radius = (amount: number) => `calc(var(--oc-rem,1rem) * ${amount} * var(--oc-corners,1))`;
 
-export const KIT_SHARED_CSS = `.oc-box{box-sizing:border-box;padding:${rem(0.625)} ${rem(0.75)};border-radius:${radius(0.5625)};background-color:color-mix(in srgb,var(--foreground) var(--oc-tile-tone),transparent)}`
+export const KIT_SHARED_CSS = `.oc-box{box-sizing:border-box;padding:${rem(0.625)} ${rem(0.75)};border-radius:${radius(0.625)};background-color:color-mix(in srgb,var(--foreground) var(--oc-tile-tone),transparent)}`
     + '.oc-box .oc-box{background-color:color-mix(in srgb,var(--foreground) var(--oc-tile-inset-tone),transparent)}'
     + '.oc-badge{display:inline-flex;align-items:center;padding:.0625em .5em;border-radius:999px;background-color:color-mix(in srgb,var(--foreground) 6%,transparent);color:var(--muted-foreground);font-size:.8125em;font-weight:500;line-height:1.45;white-space:nowrap}'
     + '.oc-badge[data-tone]{background-color:color-mix(in srgb,var(--oc-tone) 15%,transparent);color:var(--oc-tone-text)}'

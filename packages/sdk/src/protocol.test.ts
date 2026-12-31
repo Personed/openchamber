@@ -111,7 +111,7 @@ const readyPayload = {
       error: '#dc2626',
       info: '#2563eb',
       mono: 'Menlo, monospace',
-      radius: '0.5625rem',
+      radius: '0.625rem',
     },
   },
   locale: 'uk',

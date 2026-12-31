@@ -34,9 +34,9 @@ const promptElement = async (text: string, options: ImageRenderOptions): Promise
     const row = document.createElement('div');
     row.className = 'flex justify-end';
     const bubble = document.createElement('div');
-    bubble.className = 'max-w-[85%] px-5 py-3 border border-primary/5 leading-relaxed text-base text-foreground/90 break-words font-sans typography-markdown-body';
+    bubble.className = 'max-w-[85%] px-4 py-2.5 border border-primary/5 leading-relaxed text-base text-foreground/90 break-words font-sans typography-markdown-body';
     bubble.style.backgroundColor = 'var(--chat-user-message-bg)';
-    bubble.style.borderRadius = 'var(--radius-xl)';
+    bubble.style.borderRadius = 'var(--oc-radius-panel)';
     bubble.style.borderBottomRightRadius = 'var(--radius-sm)';
     if (useUIStore.getState().userMessageRenderingMode === 'markdown') {
         bubble.appendChild(await renderMarkdown(text, options, true));

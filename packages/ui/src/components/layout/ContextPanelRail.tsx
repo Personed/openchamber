@@ -177,7 +177,7 @@ const ContextPanelRailItem = React.memo<RailItemProps>(({
             aria-pressed={isActive}
             data-context-surface={surface.id}
             className={cn(
-              'flex h-7 w-7 touch-none select-none items-center justify-center rounded-md transition-colors',
+              'flex h-8 w-8 touch-none select-none items-center justify-center rounded-lg transition-colors',
               isActive
                 ? 'oc-selected text-interactive-selection-foreground'
                 : 'oc-quiet-icon hover:text-foreground',
@@ -508,7 +508,7 @@ export const ContextPanelRail: React.FC = () => {
       data-rail-dock={horizontal ? 'bottom' : 'right'}
       className={cn(
         'flex flex-shrink-0 items-center gap-2',
-        horizontal ? 'h-11 w-full flex-row pe-2' : 'h-full w-10 flex-col pe-1 pb-2',
+        horizontal ? 'h-11 w-full flex-row pe-2' : 'h-full w-11 flex-col pe-1.5 pb-2',
       )}
     >
       <div className={cn('relative flex flex-1', horizontal ? 'h-full min-w-0 flex-row' : 'min-h-0 w-full flex-col')}>
@@ -601,7 +601,7 @@ export const ContextPanelRail: React.FC = () => {
               type="button"
               aria-label={inContextWindow ? t('contextPanel.window.return') : t('contextPanel.window.open')}
               onClick={inContextWindow ? returnPanelToOwner : detachPanel.detach}
-              className="oc-quiet-icon flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:text-foreground"
+              className="oc-quiet-icon flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:text-foreground"
             >
               <Icon name={inContextWindow ? 'picture-in-picture-2' : 'external-link'} className="size-[1.0625rem]" />
             </button>
@@ -617,7 +617,7 @@ export const ContextPanelRail: React.FC = () => {
             type="button"
             aria-label={t('contextRail.configure.open')}
             onClick={() => setIsSurfacesDialogOpen(true)}
-            className="oc-quiet-icon flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:text-foreground"
+            className="oc-quiet-icon flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:text-foreground"
           >
             <Icon name="list-settings" className="size-[1.0625rem]" />
           </button>
