@@ -364,6 +364,8 @@ export const setRuntimeRequestObserver = (observer: RuntimeRequestObserver | nul
   runtimeRequestObserver = observer;
 };
 
+let rateLimitedUntil = 0;
+
 export const runtimeFetch = async (input: string | URL | Request, init: RuntimeFetchOptions = {}): Promise<Response> => {
   const { query, directory, isCurrentVisit, unanswered, ...ownInit } = init;
   const requestInit = withRemoteDirectory(input, ownInit, directory);
@@ -433,11 +435,22 @@ export const runtimeFetch = async (input: string | URL | Request, init: RuntimeF
 
   recordRuntimeRequestDirectory(scopeHeaders);
   const rawFetch = doFetch;
+  const isHealthProbe = url.includes('/health');
+  if (method === 'GET' && !isHealthProbe && Date.now() < rateLimitedUntil) {
+    return new Response(JSON.stringify({ error: 'rate_limited' }), { status: 429, headers: { 'content-type': 'application/json' } });
+  }
   const observer = runtimeRequestObserver;
   doFetch = async () => {
     const startedAt = observer ? performance.now() : 0;
     try {
       const response = await rawFetch();
+      if (response.status === 429) {
+        const retryAfter = Number(response.headers.get('retry-after'));
+        const waitMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 30_000;
+        rateLimitedUntil = Math.max(rateLimitedUntil, Date.now() + Math.min(waitMs, 120_000));
+      } else if (response.ok) {
+        rateLimitedUntil = 0;
+      }
       if (isCurrentVisit?.() !== false) observeRuntimeAuthResponse(url, response.status);
       observer?.({ method, url, status: response.status, durationMs: performance.now() - startedAt });
       return response;

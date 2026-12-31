@@ -23,6 +23,8 @@ export const useServerAvailabilityStore = create<ServerAvailabilityState>()(() =
 
 const GRACE_MS = 6_000;
 const RECHECK_MS = 5_000;
+const RECHECK_MAX_MS = 60_000;
+let recheckMs = RECHECK_MS;
 const HEALTH_TIMEOUT_MS = 4_000;
 
 const healthFields = z.object({
@@ -100,7 +102,13 @@ export const checkServerAvailability = (): Promise<void> => {
     }
     const unavailable = verdict === 'server' || verdict === 'opencode' ? verdict : null;
     useServerAvailabilityStore.setState({ unavailable });
-    scheduleCheck(unavailable ? RECHECK_MS : GRACE_MS);
+    if (unavailable) {
+      scheduleCheck(recheckMs);
+      recheckMs = Math.min(recheckMs * 2, RECHECK_MAX_MS);
+    } else {
+      recheckMs = RECHECK_MS;
+      scheduleCheck(GRACE_MS);
+    }
   }).finally(() => {
     inFlight = null;
     useServerAvailabilityStore.setState({ checking: false });
