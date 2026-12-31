@@ -493,9 +493,6 @@ export class PiSessionRuntime {
 
     const resolvedDir = path.resolve(input.directory);
     const agentModel = input.model ? undefined : resolveAgent(resolvedDir, input.agent ?? 'build').model;
-    // Only a model somebody chose belongs on the record: the configured
-    // default is resolved when the session first runs, so stamping it here
-    // would outrank a model the user picks before sending anything.
     const chosenModel = input.model ?? agentModel;
     const now = Date.now();
     const record: SessionRecord = {
