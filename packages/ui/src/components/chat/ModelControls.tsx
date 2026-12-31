@@ -219,7 +219,7 @@ const MODALITY_ICON_MAP: Record<string, ModalityIconDefinition> = {
     pdf: { icon: "file-pdf", label: 'PDF' },
 };
 
-const normalizeModality = (value: string) => value.trim().toLowerCase();
+const normalizeModality = (value: string) => (value ?? '').trim().toLowerCase();
 
 const getModalityIcons = (metadata: ModelMetadata | undefined, direction: 'input' | 'output'): ModalityIcon[] => {
     const modalityList = direction === 'input' ? metadata?.modalities?.input : metadata?.modalities?.output;

@@ -127,7 +127,11 @@ const fetchSnippetsList = async (directory: string | null, isCurrentVisit: () =>
     isCurrentVisit,
   });
   if (!response.ok) throw new Error('Failed to load snippets');
-  return response.json();
+  const snippets: Snippet[] = await response.json();
+  return Array.isArray(snippets)
+    ? snippets.filter((snippet) => snippet?.name)
+        .map((snippet) => ({ ...snippet, aliases: (snippet.aliases ?? []).filter(Boolean) }))
+    : [];
 };
 
 const requestExpansion = async (

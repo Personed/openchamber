@@ -454,16 +454,15 @@ export const useSkillsStore = create<SkillsStore>()(
 
                 const data = await response.json();
                 const rawSkills: RawSkillResponse[] = data.skills || [];
-                const configSkills: DiscoveredSkill[] = rawSkills.map((s) => ({
-                  id: s.id ?? skillIdFromPath(s.path, s.name),
-                  name: s.name,
-                  path: s.path,
-                  scope: s.scope ?? 'user',
-                  source: s.source ?? 'opencode',
-                  description: s.sources?.md?.description || '',
-                  group: parseSkillGroup(s.path),
-                  renamable: s.renamable === true,
-                }));
+                const configSkills: DiscoveredSkill[] = rawSkills.flatMap((s) => {
+                  const name = s.name || s.id;
+                  return name ? [{
+                    id: s.id ?? skillIdFromPath(s.path, name), name, path: s.path,
+                    scope: s.scope ?? 'user', source: s.source ?? 'opencode',
+                    description: s.sources?.md?.description || '',
+                    group: parseSkillGroup(s.path), renamable: s.renamable === true,
+                  }] : [];
+                });
 
                 const scannedSkills = filterSkillsByRuntimeFlags(
                   configSkills,

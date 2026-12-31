@@ -51,7 +51,7 @@ export class ShortcutDispatcher {
   }
 
   dispatch(event: KeyboardEvent): boolean {
-    if (event.repeat || isIMECompositionEvent(event) || MODIFIER_KEYS.has(event.key.toLowerCase())) {
+    if (event.repeat || isIMECompositionEvent(event) || MODIFIER_KEYS.has(event.key?.toLowerCase() ?? '')) {
       return false;
     }
     if (event.key === 'Escape' && this.hasActivePrefix()) {
@@ -126,7 +126,7 @@ export class ShortcutDispatcher {
   dispatchActivePrefix(event: KeyboardEvent): boolean {
     this.capturedPrefixEvents.add(event);
     if (isIMECompositionEvent(event)) {
-      if (event.repeat || MODIFIER_KEYS.has(event.key.toLowerCase()) || !this.hasActivePrefix()) {
+      if (event.repeat || MODIFIER_KEYS.has(event.key?.toLowerCase() ?? '') || !this.hasActivePrefix()) {
         return false;
       }
       const pending = this.getPrefixMatches(this.getMatches(), event);

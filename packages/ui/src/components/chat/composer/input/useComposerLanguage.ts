@@ -148,7 +148,7 @@ export function useComposerLanguage({
     const { largeTextPasteScopeRef } = largePasteScope;
 
     const knownAgentNames = React.useMemo(
-        () => new Set(agents.map((agent) => agent.name.toLowerCase())),
+        () => new Set(agents.flatMap((agent) => (agent.name ? [agent.name.toLowerCase()] : []))),
         [agents]
     );
 
@@ -182,7 +182,7 @@ export function useComposerLanguage({
     }, [availableCommands, isMobile]);
 
     const knownSkillNames = React.useMemo(
-        () => new Set(availableSkills.map((skill) => skill.name.toLowerCase())),
+        () => new Set(availableSkills.flatMap((skill) => (skill.name ? [skill.name.toLowerCase()] : []))),
         [availableSkills],
     );
 
@@ -200,8 +200,10 @@ export function useComposerLanguage({
     const knownSnippetTriggers = React.useMemo(() => {
         const triggers = new Set<string>();
         for (const snippet of availableSnippets) {
-            triggers.add(snippet.name.toLowerCase());
-            for (const alias of snippet.aliases ?? []) triggers.add(alias.toLowerCase());
+            if (snippet.name) triggers.add(snippet.name.toLowerCase());
+            for (const alias of snippet.aliases ?? []) {
+                if (alias) triggers.add(alias.toLowerCase());
+            }
         }
         return triggers;
     }, [availableSnippets]);

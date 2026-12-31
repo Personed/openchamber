@@ -73,6 +73,7 @@ export const createReadinessHold = ({ getRuntime, readyGraceMs }: { getRuntime: 
       routeClass,
     });
     if (!res.headersSent) {
+      res.setHeader('Retry-After', '2');
       markHeldPrompt(req, res).status(503).json({
         error: 'OpenCode is restarting',
         restarting: true,

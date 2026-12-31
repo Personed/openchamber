@@ -18,6 +18,7 @@ import {
   partIds,
   type Agent,
   type AssistantMessage,
+  type Command,
   type Config,
   type ConfigDocument,
   type FilePart,
@@ -26,6 +27,7 @@ import {
   type Part,
   type Project,
   type Session,
+  type Skill,
   type ToolPart,
   type ToolState,
   type SyntheticMessage,
@@ -613,4 +615,18 @@ export function configModelIdentifier(value: Config["model"]): string | undefine
   }) ?? undefined
 }
 
-export const projectAgent = (info: AgentInfo): Agent => ({ ...info, name: info.id, displayName: info.name })
+export const namedCommands = (commands: readonly Command[]): Command[] =>
+  Array.isArray(commands) ? commands.filter((command) => command?.name) : []
+
+export const namedSkills = (skills: readonly Skill[]): Skill[] =>
+  Array.isArray(skills)
+    ? skills.flatMap((skill) => {
+        const name = skill?.name || skill?.id
+        return name ? [{ ...skill, name }] : []
+      })
+    : []
+
+export const projectAgent = (info: AgentInfo): Agent => {
+  const name = info.id || info.name || ""
+  return { ...info, id: name, name, displayName: info.name || name }
+}

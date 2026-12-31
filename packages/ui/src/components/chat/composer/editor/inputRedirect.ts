@@ -171,7 +171,7 @@ export function createComposerInputRedirect(): ComposerInputRedirect {
         },
 
         redirectKey(event) {
-            if (event.key.length !== 1 || event.metaKey || event.ctrlKey || event.altKey) return false;
+            if (!event.key || event.key.length !== 1 || event.metaKey || event.ctrlKey || event.altKey) return false;
             if (isIMECompositionEvent(event) || !isOpenTarget(event)) return false;
             if (hasTextSelection()) return false;
             const view = targetView();

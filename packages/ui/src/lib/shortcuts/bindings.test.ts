@@ -169,6 +169,18 @@ describe('layout-independent key matching', () => {
     expect(resolveShortcutEventDigit({ key: '5', code: 'Digit5' })).toBe('5');
     expect(resolveShortcutEventDigit({ key: 'a', code: 'KeyA' })).toBe(null);
   });
+
+  test('a keyless synthetic keydown resolves to no key and no digit instead of throwing', () => {
+    // SAFETY: extensions/IME bridges dispatch keydown-shaped events without
+    // string key/code; the resolvers only read key, code, and altKey.
+    const keyless = { altKey: false } as KeyboardEvent;
+    expect(resolveShortcutEventKey(keyless)).toBe('');
+    expect(resolveShortcutEventDigit(keyless)).toBe(null);
+    expect(eventMatchesShortcut(keyless, 'mod+k')).toBe(false);
+    expect(eventMatchesShortcut({ ...keyless, ctrlKey: true }, 'mod+k')).toBe(false);
+    expect(resolveShortcutEventKey({ key: 'ç', altKey: false, code: '' })).toBe('ç');
+    expect(normalizeCombo(keyless.key)).toBe('');
+  });
 });
 
 describe('the Super / Windows key', () => {

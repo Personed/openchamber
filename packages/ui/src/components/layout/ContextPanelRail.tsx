@@ -303,8 +303,8 @@ export const ContextPanelRail: React.FC = () => {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      held.add(e.key.toLowerCase());
-      if (isDigitKey(e.key) && isShortcutPrefixHeld(surfaceSwitchPrefix, held)) {
+      if (e.key) held.add(e.key.toLowerCase());
+      if (e.key && isDigitKey(e.key) && isShortcutPrefixHeld(surfaceSwitchPrefix, held)) {
         consumedWhileHeld = true;
         if (timer !== null) {
           clearTimeout(timer);
@@ -316,7 +316,7 @@ export const ContextPanelRail: React.FC = () => {
       update();
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      held.delete(e.key.toLowerCase());
+      if (e.key) held.delete(e.key.toLowerCase());
       update();
     };
     const onWindowBlur = () => {

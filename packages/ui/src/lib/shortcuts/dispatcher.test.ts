@@ -262,4 +262,16 @@ describe('ShortcutDispatcher', () => {
     expect(dispatcher.dispatch(key('f', { ctrlKey: true }))).toBe(true);
     expect(calls).toEqual(['files', 'changes']);
   });
+
+  test('ignores a keyless synthetic keydown instead of throwing', () => {
+    const registry = new ShortcutRegistry();
+    registry.register('open_command_palette', () => { throw new Error('must not run'); });
+    const dispatcher = new ShortcutDispatcher({ registry, getBinding: () => 'mod+k' });
+    // SAFETY: a keyless synthetic keydown; the dispatcher only reads the
+    // modifier flags, repeat, composition state, and key.
+    const keyless = { altKey: false, ctrlKey: true, metaKey: false, shiftKey: false, repeat: false, isComposing: false } as KeyboardEvent;
+
+    expect(dispatcher.dispatch(keyless)).toBe(false);
+    expect(dispatcher.dispatchActivePrefix(keyless)).toBe(false);
+  });
 });

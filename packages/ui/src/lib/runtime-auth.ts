@@ -35,6 +35,8 @@ let guestUrlAuthRequests = new AbortController();
 
 const URL_AUTH_REFRESH_SKEW_MS = 10_000;
 const URL_AUTH_MINT_TIMEOUT_MS = 8_000;
+const URL_AUTH_MINT_TRANSIENT_STATUSES = new Set([502, 503, 504]);
+const URL_AUTH_MINT_RETRY_DELAYS_MS = [500, 1_000, 2_000];
 const STALE_URL_AUTH_REQUEST = 'Runtime URL auth token request is stale';
 const URL_AUTH_MINT_TIMEOUT_ERROR = 'Timed out minting runtime URL auth token';
 
@@ -441,13 +443,13 @@ const postUrlAuthTokenMint = async (
     }
     const suppliedBase = typeof apiBaseUrl === 'string' ? apiBaseUrl.trim() : '';
     const base = switchedApiBaseUrl ?? (suppliedBase || readInjectedRuntimeApiBaseUrl());
-    const response = relay
-      ? await awaitWithAbortSignal(
+    const mintOnce = () => relay
+      ? awaitWithAbortSignal(
           relay.fetch(route, { method: 'POST', headers, signal: deadline.signal }),
           deadline.signal,
           deadline.toError,
         )
-      : await awaitWithAbortSignal(
+      : awaitWithAbortSignal(
           fetch(buildAuthUrl(base, route), {
             method: 'POST',
             headers,
@@ -458,6 +460,31 @@ const postUrlAuthTokenMint = async (
           deadline.signal,
           deadline.toError,
         );
+    let response: Response;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        response = await mintOnce();
+      } catch (error) {
+        if (attempt >= URL_AUTH_MINT_RETRY_DELAYS_MS.length || !(error instanceof TypeError) || deadline.signal.aborted) throw error;
+        await awaitWithAbortSignal(
+          new Promise<void>((resolve) => { afterDelay(URL_AUTH_MINT_RETRY_DELAYS_MS[attempt], resolve); }),
+          deadline.signal,
+          deadline.toError,
+        );
+        continue;
+      }
+      if (attempt >= URL_AUTH_MINT_RETRY_DELAYS_MS.length || !URL_AUTH_MINT_TRANSIENT_STATUSES.has(response.status)) break;
+      const retryAfter = Number(response.headers.get('retry-after'));
+      const delayMs = Number.isFinite(retryAfter) && retryAfter > 0
+        ? Math.min(retryAfter * 1000, URL_AUTH_MINT_TIMEOUT_MS)
+        : URL_AUTH_MINT_RETRY_DELAYS_MS[attempt];
+      await response.body?.cancel().catch(() => undefined);
+      await awaitWithAbortSignal(
+        new Promise<void>((resolve) => { afterDelay(delayMs, resolve); }),
+        deadline.signal,
+        deadline.toError,
+      );
+    }
     if (deadline.signal.aborted) throw deadline.toError();
     if (!response.ok) {
       throw new Error(`Failed to mint runtime URL auth token (${response.status})`);

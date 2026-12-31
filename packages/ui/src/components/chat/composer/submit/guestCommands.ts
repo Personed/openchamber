@@ -10,7 +10,9 @@ const COMPOSER_LOCAL_COMMAND_NAMES = [
 
 export function reservedComposerCommandNames(openCodeCommands: readonly { name: string }[]): Set<string> {
     const names = new Set<string>(COMPOSER_LOCAL_COMMAND_NAMES);
-    for (const command of openCodeCommands) names.add(command.name.toLowerCase());
+    for (const command of openCodeCommands) {
+        if (command.name) names.add(command.name.toLowerCase());
+    }
     return names;
 }
 

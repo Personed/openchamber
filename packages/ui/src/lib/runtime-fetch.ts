@@ -1,4 +1,5 @@
 import { recordRuntimeRequestDirectory } from './directoryRequests';
+import { afterDelay } from './timing/afterDelay';
 import { askForHeldDeltas } from './relay/held-deltas';
 import { getActiveRelayTunnel } from './relay/runtime-tunnel';
 import type { RelayTunnelClient } from './relay/tunnel-client';
@@ -366,6 +367,44 @@ export const setRuntimeRequestObserver = (observer: RuntimeRequestObserver | nul
 
 let rateLimitedUntil = 0;
 
+const TRANSIENT_GATEWAY_STATUSES = new Set([502, 503, 504]);
+const TRANSIENT_RETRY_DELAYS_MS = [750, 1_500, 3_000];
+const TRANSIENT_RETRY_AFTER_CAP_MS = 10_000;
+
+const sleepUnlessAborted = (ms: number, signal: AbortSignal | undefined): Promise<void> => new Promise((resolve, reject) => {
+  if (signal?.aborted) {
+    reject(signal.reason);
+    return;
+  }
+  const cancel = afterDelay(ms, () => {
+    signal?.removeEventListener('abort', onAbort);
+    resolve();
+  });
+  const onAbort = () => {
+    cancel();
+    reject(signal?.reason);
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
+});
+
+const transientRetryDelayMs = (response: Response, attempt: number): number => {
+  const retryAfter = Number(response.headers.get('retry-after'));
+  if (Number.isFinite(retryAfter) && retryAfter > 0) {
+    return Math.min(retryAfter * 1000, TRANSIENT_RETRY_AFTER_CAP_MS);
+  }
+  return TRANSIENT_RETRY_DELAYS_MS[attempt] ?? TRANSIENT_RETRY_DELAYS_MS[TRANSIENT_RETRY_DELAYS_MS.length - 1];
+};
+
+const isDurableGatewayFailure = async (response: Response): Promise<boolean> => {
+  if (!(response.headers.get('content-type') ?? '').includes('application/json')) return false;
+  try {
+    const body = await response.clone().text();
+    return /"code"\s*:\s*"DIRECTORY_UNREACHABLE"/.test(body);
+  } catch {
+    return false;
+  }
+};
+
 export const runtimeFetch = async (input: string | URL | Request, init: RuntimeFetchOptions = {}): Promise<Response> => {
   const { query, directory, isCurrentVisit, unanswered, ...ownInit } = init;
   const requestInit = withRemoteDirectory(input, ownInit, directory);
@@ -440,10 +479,39 @@ export const runtimeFetch = async (input: string | URL | Request, init: RuntimeF
     return new Response(JSON.stringify({ error: 'rate_limited' }), { status: 429, headers: { 'content-type': 'application/json' } });
   }
   const observer = runtimeRequestObserver;
+  const retrySignal = requestInit.signal ?? (input instanceof Request ? input.signal : undefined);
+  const retryTransient = (method === 'GET' || method === 'HEAD')
+    && !isHealthProbe
+    && !url.includes('/event')
+    && !(scopeHeaders.get('accept') ?? '').includes('text/event-stream');
   doFetch = async () => {
     const startedAt = observer ? performance.now() : 0;
     try {
-      const response = await rawFetch();
+      let response: Response;
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          response = await rawFetch();
+        } catch (error) {
+          const transient = retryTransient
+            && attempt < TRANSIENT_RETRY_DELAYS_MS.length
+            && error instanceof TypeError
+            && !retrySignal?.aborted
+            && isCurrentVisit?.() !== false;
+          if (!transient) throw error;
+          await sleepUnlessAborted(TRANSIENT_RETRY_DELAYS_MS[attempt], retrySignal);
+          continue;
+        }
+        const transient = retryTransient
+          && attempt < TRANSIENT_RETRY_DELAYS_MS.length
+          && TRANSIENT_GATEWAY_STATUSES.has(response.status)
+          && !retrySignal?.aborted
+          && isCurrentVisit?.() !== false
+          && !(await isDurableGatewayFailure(response));
+        if (!transient) break;
+        const delayMs = transientRetryDelayMs(response, attempt);
+        await response.body?.cancel().catch(() => undefined);
+        await sleepUnlessAborted(delayMs, retrySignal);
+      }
       if (response.status === 429) {
         const retryAfter = Number(response.headers.get('retry-after'));
         const waitMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 30_000;

@@ -111,11 +111,11 @@ const SHIFTED_KEY_BASE_MAP: Record<string, string> = {
 };
 
 function isUnassignedShortcut(combo: ShortcutCombo): boolean {
-  return combo.trim().toLowerCase() === UNASSIGNED_SHORTCUT;
+  return (combo ?? '').trim().toLowerCase() === UNASSIGNED_SHORTCUT;
 }
 
 export function keyToShortcutToken(key: string): string {
-  const lowered = key.toLowerCase();
+  const lowered = (key ?? '').toLowerCase();
 
   if (lowered === ',') return 'comma';
   if (lowered === '.') return 'period';
@@ -128,6 +128,7 @@ export function keyToShortcutToken(key: string): string {
 }
 
 export function normalizeCombo(combo: ShortcutCombo): ShortcutCombo {
+  if (!combo) return '';
   if (isUnassignedShortcut(combo)) return UNASSIGNED_SHORTCUT;
 
   const chords = combo
@@ -280,15 +281,15 @@ const CODE_KEY_MAP = new Map<string, string>([
 ]);
 
 function keyFromEventCode(code: string): string | null {
-  if (code.startsWith('Key') && code.length === 4) return code.slice(3).toLowerCase();
-  if (code.startsWith('Digit') && code.length === 6) return code.slice(5);
+  if (code?.startsWith('Key') && code.length === 4) return code.slice(3).toLowerCase();
+  if (code?.startsWith('Digit') && code.length === 6) return code.slice(5);
   return CODE_KEY_MAP.get(code) ?? null;
 }
 
 export function resolveShortcutEventKey(
   event: Pick<KeyboardEvent, 'key' | 'code' | 'altKey'>,
 ): string {
-  const raw = event.key;
+  const raw = event.key ?? '';
   if (event.altKey || raw === 'Unidentified') return keyFromEventCode(event.code) ?? raw;
   if (raw.length === 1 && raw.charCodeAt(0) > 127) return keyFromEventCode(event.code) ?? raw;
   return raw;
@@ -297,8 +298,8 @@ export function resolveShortcutEventKey(
 export function resolveShortcutEventDigit(
   event: Pick<KeyboardEvent, 'key' | 'code'>,
 ): string | null {
-  if (event.code.startsWith('Digit') && event.code.length === 6) return event.code.slice(5);
-  return event.key.length === 1 && event.key >= '0' && event.key <= '9' ? event.key : null;
+  if (event.code?.startsWith('Digit') && event.code.length === 6) return event.code.slice(5);
+  return event.key?.length === 1 && event.key >= '0' && event.key <= '9' ? event.key : null;
 }
 
 export function eventMatchesShortcut(

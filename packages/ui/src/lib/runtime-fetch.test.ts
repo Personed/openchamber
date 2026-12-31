@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, jest, test } from 'bun:test';
 import { changeConversationRevert } from '@/lib/opencode/conversation-revert';
 import { createRuntimeOpencodeClient } from '@/lib/opencode/client';
 import { addRuntimeProxyHeaders, buildRuntimeFetchUrl, installRuntimeFetchBridge, isLatin1Safe, runtimeFetch, sanitizeHeadersForBrowser } from './runtime-fetch';
@@ -745,5 +745,86 @@ describe('runtimeFetch addresses isolated spaces', () => {
     const prefixed = `/api/spaces/${SPACE}/session?directory=${encodeURIComponent(REPO)}`;
     expect((await capture(prefixed)).url).toBe(prefixed);
     expect((await capture('/health', { directory: REPO })).url).toBe('/health');
+  });
+});
+
+describe('transient gateway retry', () => {
+  const flushMicrotasks = async () => {
+    for (let i = 0; i < 30; i += 1) await Promise.resolve();
+  };
+
+  test('a GET rides out a restart 503 and returns the recovered response', async () => {
+    let calls = 0;
+    globalThis.fetch = Object.assign(async () => {
+      calls += 1;
+      return calls < 3
+        ? new Response('<html>503</html>', { status: 503, headers: { 'content-type': 'text/html' } })
+        : Response.json({ ok: true });
+    }, originalFetch);
+    jest.useFakeTimers();
+    try {
+      const pending = runtimeFetch('/api/config/skills?directory=%2Frepo');
+      await flushMicrotasks();
+      jest.advanceTimersByTime(750);
+      await flushMicrotasks();
+      jest.advanceTimersByTime(1_500);
+      const response = await pending;
+      expect(response.status).toBe(200);
+      expect(calls).toBe(3);
+    } finally {
+      jest.useRealTimers();
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test('a DIRECTORY_UNREACHABLE 503 is durable and not retried', async () => {
+    let calls = 0;
+    globalThis.fetch = Object.assign(async () => {
+      calls += 1;
+      return Response.json({ error: 'The folder does not answer', code: 'DIRECTORY_UNREACHABLE' }, { status: 503 });
+    }, originalFetch);
+    try {
+      const response = await runtimeFetch('/api/config/skills?directory=%2Fgone');
+      expect(response.status).toBe(503);
+      expect(calls).toBe(1);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test('a POST is not retried on 503', async () => {
+    let calls = 0;
+    globalThis.fetch = Object.assign(async () => {
+      calls += 1;
+      return new Response(null, { status: 503 });
+    }, originalFetch);
+    try {
+      const response = await runtimeFetch('/api/session', { method: 'POST', body: '{}' });
+      expect(response.status).toBe(503);
+      expect(calls).toBe(1);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test('a GET network reset during restart is retried', async () => {
+    let calls = 0;
+    globalThis.fetch = Object.assign(async () => {
+      calls += 1;
+      if (calls === 1) throw new TypeError('Failed to fetch');
+      return Response.json({ ok: true });
+    }, originalFetch);
+    jest.useFakeTimers();
+    try {
+      const pending = runtimeFetch('/api/config');
+      await flushMicrotasks();
+      jest.advanceTimersByTime(750);
+      const response = await pending;
+      expect(response.status).toBe(200);
+      expect(calls).toBe(2);
+    } finally {
+      jest.useRealTimers();
+      globalThis.fetch = originalFetch;
+    }
   });
 });

@@ -75,8 +75,7 @@ import { projectProviderCatalog, type ProviderCatalog } from "./provider-catalog
 import { readMessageThroughAncestors } from "./message-ownership"
 import { readRevertRestorePaths } from "./revert-restore-paths"
 import {
-  mergeConfigDocuments,
-  projectAgent,
+  mergeConfigDocuments, namedCommands, namedSkills, projectAgent,
   projectInboxMessage,
   projectMessages,
   projectProject,
@@ -1725,11 +1724,11 @@ class OpencodeService {
   }
 
   async listCommands(directory?: string | null, signal?: AbortSignal): Promise<Command[]> {
-    return call("command.list", () => this.clientFor(directory).command.list(undefined, { signal }).then((r) => r.data))
+    return call("command.list", () => this.clientFor(directory).command.list(undefined, { signal }).then((r) => namedCommands(r.data)))
   }
 
   async listSkills(directory?: string | null): Promise<Skill[]> {
-    return call("skill.list", () => this.clientFor(directory).skill.list().then((r) => r.data))
+    return call("skill.list", () => this.clientFor(directory).skill.list().then((r) => namedSkills(r.data)))
   }
 
   private async resolveSkillMentions(

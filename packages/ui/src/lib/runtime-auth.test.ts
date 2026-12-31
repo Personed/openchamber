@@ -742,3 +742,33 @@ describe('runtime auth headers', () => {
     }
   });
 });
+
+describe('url auth mint restart retry', () => {
+  test('a mint that meets a restart 503 retries inside its deadline', async () => {
+    const previousFetch = globalThis.fetch;
+    let calls = 0;
+    jest.useFakeTimers();
+    try {
+      clearRuntimeUrlAuthToken();
+      setRuntimeBearerToken('runtime-token');
+      globalThis.fetch = stubFetch(async () => {
+        calls += 1;
+        return calls < 3
+          ? new Response('<html>503</html>', { status: 503, headers: { 'content-type': 'text/html' } })
+          : Response.json({ token: 'recovered-token', expiresAt: Date.now() + 60_000 });
+      });
+      const pending = refreshRuntimeUrlAuthToken('https://runtime.example');
+      for (let i = 0; i < 30; i += 1) await Promise.resolve();
+      jest.advanceTimersByTime(500);
+      for (let i = 0; i < 30; i += 1) await Promise.resolve();
+      jest.advanceTimersByTime(1_000);
+      expect(await pending).toBe('recovered-token');
+      expect(calls).toBe(3);
+    } finally {
+      jest.useRealTimers();
+      globalThis.fetch = previousFetch;
+      clearRuntimeUrlAuthToken();
+      clearRuntimeAuthCredentialProvider();
+    }
+  });
+});

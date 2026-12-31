@@ -607,11 +607,11 @@ export const useKeyboardShortcuts = () => {
         return;
       }
       inputRedirect.clearPendingMiddleClick();
-      heldKeysRef.current.add(event.key.toLowerCase());
+      if (event.key) heldKeysRef.current.add(event.key.toLowerCase());
       heldKeysRef.current.add(resolveShortcutEventKey(event).toLowerCase());
     };
     const handleKeyUp = (event: KeyboardEvent) => {
-      heldKeysRef.current.delete(event.key.toLowerCase());
+      if (event.key) heldKeysRef.current.delete(event.key.toLowerCase());
       heldKeysRef.current.delete(resolveShortcutEventKey(event).toLowerCase());
       const selectionKeyTarget = terminalSelectionKeys.get(event.code);
       terminalSelectionKeys.delete(event.code);
