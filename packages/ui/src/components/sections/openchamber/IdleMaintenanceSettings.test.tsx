@@ -21,7 +21,8 @@ describe('idle maintenance history', () => {
   let failure = false;
   const answer = async (input: string | URL | Request) => {
     const path = new URL(input instanceof Request ? input.url : input, 'http://localhost/').pathname;
-    if (path === '/api/idle-maintenance') return failure ? new Response(null, { status: 503 }) : Response.json(rows);
+    // A non-transient failure: runtimeFetch retries a 503 through a restart window.
+    if (path === '/api/idle-maintenance') return failure ? new Response(null, { status: 500 }) : Response.json(rows);
     if (path === '/api/location') return Response.json({ directory: '/demo', project: { directory: '/demo' } });
     if (path === '/api/session') return Response.json({ data: [] });
     return Response.json({});

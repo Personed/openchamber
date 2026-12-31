@@ -16,9 +16,9 @@ Object.assign(globalThis, {
 });
 Object.assign(browser, { __OPENCHAMBER_SURFACE__: 'mobile' });
 
-type StatAnswer = Response | Promise<Response> | 'network-error';
+type StatAnswer = Response | Promise<Response> | 'server-error';
 let stat: () => StatAnswer = () => Response.json({ path: '/repo/x', isFile: true });
-let names: string[] | 'network-error' = [];
+let names: string[] | 'server-error' = [];
 const asked: string[] = [];
 const realFetch = globalThis.fetch;
 globalThis.fetch = async (input) => {
@@ -26,12 +26,13 @@ globalThis.fetch = async (input) => {
   if (url.includes('/api/fs/stat')) {
     asked.push(url);
     const answer = stat();
-    if (answer === 'network-error') throw new TypeError('Failed to fetch');
+    // A non-transient failure: runtimeFetch retries network resets through a restart window.
+    if (answer === 'server-error') return new Response(null, { status: 500 });
     return answer;
   }
   if (url.includes('/api/fs/find-by-name')) {
     asked.push(url);
-    if (names === 'network-error') throw new TypeError('Failed to fetch');
+    if (names === 'server-error') return new Response(null, { status: 500 });
     return Response.json({ paths: names });
   }
   return Response.json([]);
@@ -131,7 +132,7 @@ test('a tap on a missing file shows a toast and asks again next time', async () 
 });
 
 test('a failed request does not read as a missing file', async () => {
-  stat = () => 'network-error';
+  stat = () => 'server-error';
   await render('Open `src/app.ts` first.');
   await tap(code());
   expect(toasts()).toEqual(["Couldn't open app.ts"]);
@@ -170,7 +171,7 @@ test('a name several files share lists them, and a failed name lookup does not r
   expect(toasts()).toEqual(['More than one file matches index.ts']);
   expect(toastError.mock.calls.at(-1)?.[1]).toEqual({ description: 'a/index.ts, b/index.ts' });
 
-  names = 'network-error';
+  names = 'server-error';
   await tap(code());
   expect(toasts()).toEqual(['More than one file matches index.ts', "Couldn't open index.ts"]);
   expect(drawerOpened).toBe(0);

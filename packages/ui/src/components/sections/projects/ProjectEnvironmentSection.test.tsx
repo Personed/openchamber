@@ -48,7 +48,8 @@ const serve = async (input: RequestInfo | URL, init?: RequestInit): Promise<Resp
   const request = { method, path: url.pathname, body: String(init?.body ?? '') };
   sent.push(request);
   const id = decodeURIComponent(match[1]);
-  if (method === 'GET' && failReads) return Response.json({ error: 'unavailable' }, { status: 503 });
+  // A non-transient failure: runtimeFetch retries a 503 through a restart window.
+  if (method === 'GET' && failReads) return Response.json({ error: 'unavailable' }, { status: 500 });
   if (method === 'PUT' && abortWrites) throw new DOMException('The operation was aborted.', 'AbortError');
   const handle = () => {
     if (method === 'PUT') {

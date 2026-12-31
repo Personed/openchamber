@@ -473,7 +473,8 @@ describe('React-owned Markdown media', () => {
   test('a body reads a failed project upload again when it is shown again', async () => {
     const upload = '/api/source-control/gitlab/uploads/66dbcd21ec5d24ed6ea225176098d52b/shot.png?owner=team';
     const answered = globalThis.fetch;
-    globalThis.fetch = async () => new Response(null, { status: 503 });
+    // A non-transient failure: runtimeFetch retries a 503 through a restart window.
+    globalThis.fetch = async () => new Response(null, { status: 500 });
     const body = (shown: boolean) => <MarkdownMediaProvider content="body" mode="document" directory="/repo" settled>{shown ? <MarkdownImage src={upload} alt="shot" /> : null}</MarkdownMediaProvider>;
     await act(async () => root.render(body(true)));
     await flush();

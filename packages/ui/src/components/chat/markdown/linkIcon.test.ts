@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from 'bun:test';
+import { expect, jest, spyOn, test } from 'bun:test';
 import { Window } from 'happy-dom';
 import { linkIcon, mountLinkIcon } from './linkIcon';
 
@@ -47,9 +47,18 @@ test('a visible batch requires a fresh, explicit non-enterprise response before 
   });
   const policy = (enterpriseMode: boolean) => Response.json({ enterpriseMode, source: null, organization: null, policyError: null });
   const request = spyOn(globalThis, 'fetch');
+  jest.useFakeTimers();
   try {
-    for (const response of [policy(true), new Response(null, { status: 404 }), new Response(null, { status: 503 }), policy(false)]) {
+    // A 503 policy read is retried by runtimeFetch through a restart window
+    // (the first answer plus three retries) before it counts as unavailable.
+    const unavailable = () => new Response(null, { status: 503 });
+    for (const response of [policy(true), new Response(null, { status: 404 }), unavailable(), policy(false)]) {
       request.mockResolvedValueOnce(response);
+      if (response.status === 503) {
+        request.mockResolvedValueOnce(unavailable());
+        request.mockResolvedValueOnce(unavailable());
+        request.mockResolvedValueOnce(unavailable());
+      }
       const frame = document.body.appendChild(document.createElement('span'));
       const icon = linkIcon('https://docs.example.com:8080/x?token=secret');
       if (!icon) throw new Error('Missing link icon');
@@ -59,17 +68,22 @@ test('a visible batch requires a fresh, explicit non-enterprise response before 
       expect(images).toHaveLength(0);
       const result = show!();
       cancel?.();
+      for (let step = 0; step < 10; step += 1) {
+        jest.advanceTimersByTime(1_000);
+        for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
+      }
       await result;
       expect(frame.querySelector('use')?.getAttribute('href')).toBe('#oc-global');
       dispose?.();
     }
-    expect(request).toHaveBeenCalledTimes(4);
+    expect(request).toHaveBeenCalledTimes(7);
     expect(images).toHaveLength(1);
     const url = new URL(images[0]!.getAttribute('data-request')!);
     expect(url.origin).toBe('https://t2.gstatic.com');
     expect(url.searchParams.get('url')).toBe('https://docs.example.com');
     expect(images[0]!.referrerPolicy).toBe('no-referrer');
   } finally {
+    jest.useRealTimers();
     request.mockRestore();
     await browser.happyDOM.close();
   }

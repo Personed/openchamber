@@ -76,7 +76,8 @@ const answer = async (input: Request | string | URL, init?: RequestInit): Promis
     const [, sessionId, messageId] = message;
     server.messageRequests.push(messageId);
     if (server.heldMessages.has(messageId)) await new Promise<void>((resolve) => { server.heldMessages.set(messageId, resolve); });
-    if (server.failingMessages.has(messageId)) return Response.json({ error: 'unavailable' }, { status: 503 });
+    // A non-transient failure: runtimeFetch retries a 503 through a restart window.
+    if (server.failingMessages.has(messageId)) return Response.json({ error: 'unavailable' }, { status: 500 });
     const text = server.messages.get(messageId);
     if (text === undefined) return Response.json({ _tag: 'MessageNotFoundError', sessionID: sessionId, messageID: messageId, message: 'Message not found' }, { status: 404 });
     return Response.json({ data: { id: messageId, time: { created: 1 }, text, type: 'user' } });

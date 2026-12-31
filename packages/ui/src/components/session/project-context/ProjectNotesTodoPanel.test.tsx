@@ -101,10 +101,11 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
       return Response.json({ note: saved });
     }
     reads += 1;
-    if (readFailed) return Response.json({ error: 'offline' }, { status: 503 });
+    // A non-transient failure: runtimeFetch retries a 503 through a restart window.
+    if (readFailed) return Response.json({ error: 'offline' }, { status: 500 });
     return readContext();
   }
-  return Response.json({ error: 'Unavailable in this fixture' }, { status: 503 });
+  return Response.json({ error: 'Unavailable in this fixture' }, { status: 500 });
 }, originalFetch);
 
 const { createRoot } = await import('react-dom/client');

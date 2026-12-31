@@ -90,8 +90,9 @@ test('a chat draws the blocks of the computer its session runs on', async () => 
   expect(seen.own).toBe('own own.html');
   expect(seen.machine).toContain('Shop');
 
-  // Online, yet its list cannot be read: no answer is not an empty list.
-  status = 502;
+  // Online, yet its list cannot be read: no answer is not an empty list. A
+  // non-transient failure: runtimeFetch retries a 502 through a restart window.
+  status = 500;
   await reach('online');
   expect(seen.machine).toContain('failed to load');
   status = 200;
@@ -102,7 +103,7 @@ test('a chat draws the blocks of the computer its session runs on', async () => 
   expect(seen).toEqual({ own: 'own own.html', machine: `${NODE} machine.html` });
 
   // The machine can't be asked for a while: what its chat already drew stays.
-  status = 502;
+  status = 500;
   await changed();
   await reach('unreachable');
   expect(seen.machine).toBe(`${NODE} machine.html`);

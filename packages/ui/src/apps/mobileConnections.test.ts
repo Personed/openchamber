@@ -910,11 +910,16 @@ describe('relay probe while the runtime is on the relay', () => {
   });
 
   test('a warm relay survives a fetch error and HTTP 403, but HTTP 401 requires login', async () => {
+    const globalTimer = globalThis.setTimeout;
     try {
       installRelayWindow();
       Object.assign(window, { Capacitor: { isNativePlatform: () => true } });
       const timer = window.setTimeout;
       Object.defineProperty(window, 'setTimeout', { value: (handler: () => void, delay?: number, ...args: unknown[]) => timer(handler, delay === 4000 || delay === 10000 ? 0 : delay, ...args) });
+      // runtimeFetch retries a network reset through a restart window
+      // (750ms + 1.5s + 3s) inside each of the caller's own attempts.
+      globalThis.setTimeout = ((handler: () => void, delay?: number, ...args: unknown[]) =>
+        globalTimer(handler, delay === 750 || delay === 1500 || delay === 3000 ? 0 : delay, ...args)) as typeof setTimeout;
       const key = `relay:${liveRelay.serverId}@${liveRelay.relayUrl}`;
       let status: number | null = null;
       const relay = connectThroughRuntimeTunnel(async () => {
@@ -923,17 +928,19 @@ describe('relay probe while the runtime is on the relay', () => {
       }, key);
 
       expect(await resumeMobileConnection(true, () => true)).toBe('retained');
-      expect(relay.requests.filter((path) => path === '/auth/session')).toHaveLength(3);
+      // Three caller attempts, each riding out the restart window: 3 x (1 + 3 retries).
+      expect(relay.requests.filter((path) => path === '/auth/session')).toHaveLength(12);
       expect(relay.closedCount()).toBe(0);
       expect(getRuntimeKey()).toBe(key);
       status = 403;
       expect(await resumeMobileConnection(true, () => true)).toBe('retained');
-      expect(relay.requests.filter((path) => path === '/auth/session')).toHaveLength(6);
+      expect(relay.requests.filter((path) => path === '/auth/session')).toHaveLength(15);
       expect(getRuntimeKey()).toBe(key);
       status = 401;
       expect(await resumeMobileConnection(true, () => true)).toBe('needs-login');
-      expect(relay.requests.filter((path) => path === '/auth/session')).toHaveLength(7);
+      expect(relay.requests.filter((path) => path === '/auth/session')).toHaveLength(16);
     } finally {
+      globalThis.setTimeout = globalTimer;
       restoreRelayGlobals();
     }
   });

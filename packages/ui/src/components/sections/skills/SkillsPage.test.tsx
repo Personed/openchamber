@@ -189,7 +189,8 @@ test('Close writes a supporting file only after it loaded and was edited', async
       writes.push(await request.text());
       return Response.json({ success: true });
     }
-    if (!readable) throw new TypeError('Failed to fetch');
+    // A non-transient failure: runtimeFetch retries network resets through a restart window.
+    if (!readable) return new Response(null, { status: 500 });
     if (stalled) return new Promise<Response>(() => {});
     return Response.json(fileBody);
   });

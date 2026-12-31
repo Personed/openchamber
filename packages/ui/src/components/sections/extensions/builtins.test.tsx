@@ -79,7 +79,8 @@ describe('built-in extension settings', () => {
         const { id, value } = JSON.parse(String(init.body));
         settings[id] = value;
       }
-      if (statusFails && path.endsWith('/oauth/status')) return new Response('', { status: 503 });
+      // A non-transient failure: runtimeFetch retries a 503 through a restart window.
+      if (statusFails && path.endsWith('/oauth/status')) return new Response('', { status: 500 });
       if (path.endsWith('/oauth/status') || path.endsWith('/settings')) return Response.json({ connected: false, account: '', hasClient: false, settings, redirectUri: '' });
       if (path === '/api/git/identities') return Response.json([]);
       return Response.json({ connected: false, userName: '', userEmail: '', sshCommand: null });

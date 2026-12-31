@@ -108,10 +108,13 @@ describe('TunnelSettings after a failed load', () => {
     globals.clear();
   });
 
+  // A failed read is retried by runtimeFetch through a restart window
+  // (750ms + 1.5s + 3s) before the section sees the failure, so settling
+  // advances past that window.
   const settle = async () => {
     for (let step = 0; step < 20; step += 1) {
       await act(async () => {
-        jest.advanceTimersByTime(50);
+        jest.advanceTimersByTime(300);
         for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
       });
     }

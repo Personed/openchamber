@@ -85,7 +85,8 @@ beforeEach(async () => {
     globals.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
     Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
   }
-  offline = spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 503 }));
+  // A non-transient failure: runtimeFetch retries a 503 through a restart window.
+  offline = spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 500 }));
   ({ createRoot } = await import('react-dom/client'));
   editor = await import('./ScheduledTaskEditorDialog');
   tasksView = await import('./ScheduledTasksDialog');
@@ -351,7 +352,7 @@ test('a relative time carries a rounded-up remainder into the larger unit', asyn
   });
   offline.mockImplementation(async (input) => {
     const url = input instanceof Request ? input.url : String(input);
-    if (!url.endsWith('/scheduled-tasks')) return new Response(null, { status: 503 });
+    if (!url.endsWith('/scheduled-tasks')) return new Response(null, { status: 500 });
     return Response.json({ tasks: [
       nextIn('minutes', 60 * minute - 10_000),
       nextIn('hours', 120 * minute - 10_000),
@@ -536,7 +537,7 @@ const withWorktreeSession = async (body: (confirmTargets: () => Promise<void>) =
   const gate = new Promise<void>((done) => { release = () => done(); });
   offline.mockImplementation(async (input) => {
     const url = input instanceof Request ? input.url : String(input);
-    if (!url.includes('/targets/eligible')) return new Response(null, { status: 503 });
+    if (!url.includes('/targets/eligible')) return new Response(null, { status: 500 });
     await gate;
     return Response.json({ eligible: [{ sessionId: 'ses_worktree' }] });
   });

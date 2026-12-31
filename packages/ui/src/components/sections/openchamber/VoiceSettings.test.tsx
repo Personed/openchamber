@@ -58,7 +58,7 @@ describe('VoiceSettings endpoint paths', () => {
       requestAnimationFrame: windowInstance.requestAnimationFrame.bind(windowInstance),
       cancelAnimationFrame: windowInstance.cancelAnimationFrame.bind(windowInstance),
       MutationObserver: windowInstance.MutationObserver,
-      fetch: async () => ({ ok: false, status: 503, json: async () => ({}), text: async () => '' }),
+      fetch: async () => ({ ok: false, status: 500, json: async () => ({}), text: async () => '' }),
     });
     host = document.createElement('div');
     document.body.append(host);
@@ -396,7 +396,7 @@ describe('VoiceSettings custom server voice list', () => {
           return keySaveAnswer();
         }
         if (url.includes('/api/voice/keys')) return keysAnswer();
-        return new Response('', { status: 503 });
+        return new Response('', { status: 500 });
       },
     });
     enterRuntime('runtime-a');
@@ -1377,7 +1377,8 @@ describe('VoiceSettings custom server voice list', () => {
   });
 
   test('a provider list that cannot be read shows an error and Retry, not an empty list', async () => {
-    keyProvidersAnswer = () => Promise.resolve(new Response('', { status: 503 }));
+    // A non-transient failure: runtimeFetch retries a 503 through a restart window.
+    keyProvidersAnswer = () => Promise.resolve(new Response('', { status: 500 }));
     await openPage();
 
     expect(keyTrigger()).not.toBeNull();
@@ -1396,7 +1397,8 @@ describe('VoiceSettings custom server voice list', () => {
   });
 
   test('None can still be saved while the provider list cannot be read', async () => {
-    keyProvidersAnswer = () => Promise.resolve(new Response('', { status: 503 }));
+    // A non-transient failure: runtimeFetch retries a 503 through a restart window.
+    keyProvidersAnswer = () => Promise.resolve(new Response('', { status: 500 }));
     useConfigStore.setState({ openaiCompatibleKeyProvider: 'gateway' });
     await openPage();
 
