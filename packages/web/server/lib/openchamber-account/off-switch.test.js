@@ -28,7 +28,6 @@ afterEach(async () => {
 });
 
 const ACCOUNT_PATHS = [
-  ['get', '/api/openchamber-account/status'],
   ['post', '/api/openchamber-account/sign-in'],
   ['get', '/api/openchamber-account/keys'],
   ['get', '/api/openchamber-account/sync/status'],
@@ -37,7 +36,6 @@ const ACCOUNT_PATHS = [
   ['get', '/auth/account/start'],
   ['get', '/auth/account/callback'],
   ['get', '/api/openchamber/nodes/account-machines'],
-  ['get', '/api/openchamber/node/account-consent'],
   ['post', '/api/openchamber/node/account-consent/request'],
   ['get', '/api/openchamber/node/machine-access'],
   ['put', '/api/openchamber/node/machine-access'],
@@ -83,6 +81,12 @@ describe('with accounts off (no OPENCHAMBER_ACCOUNT_API_URL and not launched)', 
     }
     const nodeAccount = await request(app).post('/api/openchamber/nodes/abcdefabcdef/account').send({});
     expect(nodeAccount.status).toBe(404);
+    const status = await request(app).get('/api/openchamber-account/status');
+    expect(status.status).toBe(200);
+    expect(status.body).toEqual({ available: false, reason: 'not_launched' });
+    const consent = await request(app).get('/api/openchamber/node/account-consent');
+    expect(consent.status).toBe(200);
+    expect(consent.body).toEqual({ requests: [] });
   });
 
   it('keeps email recipients recognizable as account requests so they can be refused, while the tool describes links', async () => {

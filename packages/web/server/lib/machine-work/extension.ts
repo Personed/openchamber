@@ -83,6 +83,10 @@ export const machineWorkExtension = ({ accountKeys, validateDirectory, sessions,
       registerMachineSecretRoutes(app, express, { secrets, hubOf: identifyHubCaller, openSealed: hub.openMachineFilePayload });
       if (!accountMachines || !consent) {
         answerAccountsOff(app, `${NODES_ROUTE}/account-machines`);
+        app.get(ACCOUNT_CONSENT_ROUTE, (_req, res) => {
+          res.setHeader('Cache-Control', 'no-store');
+          res.json({ requests: [] });
+        });
         answerAccountsOff(app, ACCOUNT_CONSENT_ROUTE);
         answerAccountsOff(app, MACHINE_ACCESS_ROUTE);
         answerAccountsOff(app, ENROLMENT_CLAIM_ROUTE);

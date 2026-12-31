@@ -40,6 +40,20 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim());
 });
 
+const ASSET_CACHE = 'openchamber-assets-v1';
+self.addEventListener('fetch', (event) => {
+  const url = new URL(event.request.url);
+  if (event.request.method !== 'GET' || url.origin !== self.location.origin || !url.pathname.startsWith('/assets/')) return;
+  event.respondWith((async () => {
+    const cache = await caches.open(ASSET_CACHE);
+    const hit = await cache.match(event.request);
+    if (hit) return hit;
+    const response = await fetch(event.request);
+    if (response.ok) event.waitUntil(cache.put(event.request, response.clone()));
+    return response;
+  })());
+});
+
 self.addEventListener('push', (event) => {
   event.waitUntil((async () => {
     const payload = (event.data?.json() ?? null) as PushPayload | null;
