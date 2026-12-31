@@ -6,9 +6,8 @@ import { promisify } from 'node:util';
 import { loadSkills } from '@earendil-works/pi-coding-agent';
 import type { Request, Response } from '../shared/http-contracts.js';
 import type { JsonObject } from '../shared/json-values.js';
-import { asNonEmptyString, isBoolean, isRecord, isString } from '../shared/object-guards.js';
-import { AGENT_DIR, COMMAND_DIR, SKILL_DIR, readConfigLayers } from '../opencode/config-files.js';
-import { parseModelSelection } from '../opencode/config-v2.js';
+import { asNonEmptyString, isRecord, isString } from '../shared/object-guards.js';
+import { COMMAND_DIR, SKILL_DIR, readConfigLayers } from '../opencode/config-files.js';
 import {
   buildLocationInfo,
   PI_CODING_AGENT_VERSION,
@@ -19,11 +18,15 @@ import {
 import type { PiEventHub } from './events.js';
 import { PiFileWatchRuntime } from './file-watch.js';
 import { collectMarkdownFiles, stripFrontmatterBlock } from './markdown-resources.js';
-import { collectMcpServerConfigs, probeMcpServer, type McpServerConfig } from './mcp-probe.js';
+import { collectMcpServerConfigs } from './mcp-probe.js';
+import { agentToWire, listResolvedAgents } from './agents.js';
+import { fetchMcpResourceCatalog, McpConnectionState } from './mcp-runtime.js';
+import { handlePluginAndWebSearchRequest } from './plugin-websearch-routes.js';
 import { splitGitPatch } from './snapshots.js';
 import type { PiModelsAndAuthRuntime } from './models-and-auth.js';
 import type { PiSessionRuntime } from './session-runtime.js';
 import type { ShellJobsRuntime } from './shell-jobs.js';
+import { listReferences } from './config-parity.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -36,18 +39,18 @@ export interface PiResourcesDependencies {
   shellJobs: ShellJobsRuntime;
   getServerUrl: () => string;
   extraSkillDirs?: ReadonlyArray<string> | undefined;
+  mcpState?: McpConnectionState | undefined;
 }
 
 export class PiResourcesHandler {
   private readonly deps: PiResourcesDependencies;
-  private readonly mcpStatus = new Map<string, { status: 'connected' | 'disabled' | 'failed' | 'needs_auth'; error?: string | undefined }>();
-  private mcpStatusEpoch = 0;
-  private readonly mcpStatusWrites = new Map<string, number>();
+  private readonly mcpState: McpConnectionState;
   private readonly projectOverrides = new Map<string, JsonObject>();
   private readonly fileWatch: PiFileWatchRuntime;
 
   constructor(deps: PiResourcesDependencies) {
     this.deps = deps;
+    this.mcpState = deps.mcpState ?? new McpConnectionState();
     this.fileWatch = new PiFileWatchRuntime(deps.events);
   }
 
@@ -58,108 +61,7 @@ export class PiResourcesHandler {
   }
 
   private listAgents(directory: string): JsonObject[] {
-    const agentsByName = new Map<string, JsonObject>();
-    const defaultRequest: JsonObject = { settings: {}, headers: {} };
-
-    const defaults: Array<{
-      id: string;
-      name: string;
-      description: string;
-      mode: 'primary' | 'subagent' | 'all';
-      hidden: boolean;
-    }> = [
-      { id: 'build', name: 'Build', description: 'Default coding agent with full workspace tools', mode: 'primary', hidden: false },
-      { id: 'plan', name: 'Plan', description: 'Read-only planning and analysis agent', mode: 'primary', hidden: false },
-      { id: 'general', name: 'General', description: 'General-purpose subagent', mode: 'subagent', hidden: false },
-      { id: 'explore', name: 'Explore', description: 'Fast codebase exploration subagent', mode: 'subagent', hidden: false },
-      { id: 'title', name: 'Title', description: 'Generates concise session titles', mode: 'subagent', hidden: true },
-      { id: 'compaction', name: 'Compaction', description: 'Summarizes conversation history', mode: 'subagent', hidden: true },
-    ];
-
-    for (const d of defaults) {
-      agentsByName.set(d.id, {
-        id: d.id,
-        name: d.name,
-        description: d.description,
-        mode: d.mode,
-        hidden: d.hidden,
-        native: true,
-        request: defaultRequest,
-        permissions: [],
-      });
-    }
-
-    for (const dir of [AGENT_DIR, path.join(directory, '.opencode', 'agents')]) {
-      for (const file of collectMarkdownFiles(dir)) {
-        const meta = stripFrontmatterBlock(file.content);
-        const parsedModel = meta.model ? parseModelSelection(meta.model) : null;
-        const existing = agentsByName.get(file.name);
-        const entry: JsonObject = {
-          id: file.name,
-          name: existing && isString(existing.name) ? existing.name : file.name,
-          mode: meta.mode === 'subagent' || meta.mode === 'all' ? meta.mode : 'primary',
-          hidden: Boolean(meta.hidden),
-          request: defaultRequest,
-          permissions: [],
-        };
-        if (existing?.native === true) entry.native = true;
-        if (meta.description) entry.description = meta.description;
-        if (meta.body.trim()) entry.system = meta.body.trim();
-        if (parsedModel) {
-          const modelObj: JsonObject = {
-            providerID: parsedModel.providerID,
-            id: parsedModel.modelID,
-          };
-          if (parsedModel.variant) modelObj.variant = parsedModel.variant;
-          entry.model = modelObj;
-        }
-        if (meta.disabled) {
-          agentsByName.delete(file.name);
-          continue;
-        }
-        agentsByName.set(file.name, entry);
-      }
-    }
-
-    try {
-      const layers = readConfigLayers(directory);
-      const merged = layers.mergedConfig;
-      const section = isRecord(merged.agents) ? merged.agents : (isRecord(merged.agent) ? merged.agent : null);
-      if (section) {
-        for (const [id, raw] of Object.entries(section)) {
-          if (!isRecord(raw)) continue;
-          if (raw.disable === true || raw.disabled === true) {
-            agentsByName.delete(id);
-            continue;
-          }
-          const prev = agentsByName.get(id) ?? {
-            id,
-            name: id,
-            mode: 'primary',
-            hidden: false,
-            request: defaultRequest,
-            permissions: [],
-          };
-          const parsedModel = parseModelSelection(raw.model);
-          if (parsedModel) {
-            const modelObj: JsonObject = {
-              providerID: parsedModel.providerID,
-              id: parsedModel.modelID,
-            };
-            if (parsedModel.variant) modelObj.variant = parsedModel.variant;
-            prev.model = modelObj;
-          }
-          if (isString(raw.description)) prev.description = raw.description;
-          if (isString(raw.prompt)) prev.system = raw.prompt;
-          if (isBoolean(raw.hidden)) prev.hidden = raw.hidden;
-          agentsByName.set(id, prev);
-        }
-      }
-    } catch {
-      return Array.from(agentsByName.values());
-    }
-
-    return Array.from(agentsByName.values());
+    return listResolvedAgents(directory).map(agentToWire);
   }
 
   private listSkills(directory: string): JsonObject[] {
@@ -263,54 +165,21 @@ export class PiResourcesHandler {
     return out;
   }
 
-  private mcpStatusKey(directory: string, name: string): string {
-    return `${directory}\0${name}`;
-  }
-
-  private writeMcpStatus(
-    key: string,
-    value: { status: 'connected' | 'disabled' | 'failed' | 'needs_auth'; error?: string | undefined },
-  ): void {
-    this.mcpStatusWrites.set(key, (this.mcpStatusWrites.get(key) ?? 0) + 1);
-    this.mcpStatus.set(key, value);
-  }
-
-  private clearMcpStatus(): void {
-    this.mcpStatusEpoch += 1;
-    this.mcpStatus.clear();
-  }
-
-  private async probeAndStoreMcpStatus(
-    key: string,
-    cfg: McpServerConfig,
-    directory: string,
-  ): Promise<{ status: 'connected' | 'disabled' | 'failed' | 'needs_auth'; error?: string | undefined }> {
-    const epoch = this.mcpStatusEpoch;
-    const writes = this.mcpStatusWrites.get(key) ?? 0;
-    const probed = await probeMcpServer(cfg, directory);
-    if (epoch === this.mcpStatusEpoch && writes === (this.mcpStatusWrites.get(key) ?? 0)) {
-      this.writeMcpStatus(key, probed);
-      return probed;
-    }
-    return this.mcpStatus.get(key) ?? probed;
-  }
-
   private async listMcpServers(directory: string): Promise<JsonObject[]> {
     const configs = collectMcpServerConfigs(directory);
     const out: JsonObject[] = [];
     for (const cfg of configs) {
-      const key = this.mcpStatusKey(directory, cfg.name);
       if (cfg.disabled || cfg.policyDenied) {
-        this.writeMcpStatus(key, { status: 'disabled' });
+        this.mcpState.write(directory, cfg.name, { status: 'disabled' });
         out.push({ name: cfg.name, status: { status: 'disabled' } });
         continue;
       }
-      const existing = this.mcpStatus.get(key);
+      const existing = this.mcpState.get(directory, cfg.name);
       if (existing && existing.status === 'disabled') {
         out.push({ name: cfg.name, status: { status: 'disabled' } });
         continue;
       }
-      const probed = await this.probeAndStoreMcpStatus(key, cfg, directory);
+      const probed = await this.mcpState.probeAndStore(directory, cfg);
       const statusObj: JsonObject = { status: probed.status };
       if (probed.error) statusObj.error = probed.error;
       out.push({ name: cfg.name, status: statusObj });
@@ -356,9 +225,11 @@ export class PiResourcesHandler {
     }
 
     if (req.method === 'POST' && pathname === '/api/location/reload') {
-      this.clearMcpStatus();
+      this.mcpState.clear();
       await this.deps.models.syncConfigProviders(directory);
       this.deps.events.emit('config.updated', {}, { directory });
+      this.deps.events.emit('reference.updated', {}, { directory });
+      void this.deps.models.refreshCatalog(directory).catch(() => {});
       res.status(204).end();
       return true;
     }
@@ -369,7 +240,7 @@ export class PiResourcesHandler {
     }
 
     if (req.method === 'GET' && pathname === '/api/reference') {
-      res.json({ location, data: [] });
+      res.json({ location, data: listReferences(directory, this.deps.agentDir) });
       return true;
     }
 
@@ -468,36 +339,16 @@ export class PiResourcesHandler {
       return true;
     }
 
-    if (req.method === 'GET' && pathname === '/api/plugin') {
-      res.json({
-        location,
-        data: [{ source: { type: 'builtin' }, state: { status: 'active' } }],
-      });
-      return true;
-    }
-
-    if (req.method === 'POST' && pathname === '/api/plugin/check') {
-      res.json({
-        location,
-        data: [{ source: { type: 'builtin' }, state: { status: 'active' } }],
-      });
-      return true;
-    }
-
-    if (req.method === 'POST' && pathname === '/api/plugin/update') {
-      res.status(204).end();
-      return true;
-    }
-
     if (req.method === 'GET' && pathname === '/api/config') {
       res.json(this.listConfigEntries(directory));
       return true;
     }
 
     if (req.method === 'PATCH' && pathname === '/api/experimental/config') {
-      this.clearMcpStatus();
+      this.mcpState.clear();
       await this.deps.models.syncConfigProviders(directory);
       this.deps.events.emit('config.updated', {}, { directory });
+      this.deps.events.emit('reference.updated', {}, { directory });
       res.status(204).end();
       return true;
     }
@@ -514,7 +365,7 @@ export class PiResourcesHandler {
     }
 
     if (req.method === 'GET' && pathname === '/api/mcp/resource') {
-      res.json({ location, data: { resources: [], templates: [] } });
+      res.json({ location, data: await fetchMcpResourceCatalog(directory, this.mcpState) });
       return true;
     }
 
@@ -536,7 +387,7 @@ export class PiResourcesHandler {
           res.status(400).json({ error: 'MCP server is disabled' });
           return true;
         }
-        const probed = await this.probeAndStoreMcpStatus(this.mcpStatusKey(directory, serverName), cfg, directory);
+        const probed = await this.mcpState.probeAndStore(directory, cfg);
         this.deps.events.emit('mcp.status.changed', { server: serverName }, { directory });
         if (probed.status === 'failed') {
           res.status(502).json({ error: probed.error ?? 'Failed to connect to MCP server' });
@@ -551,7 +402,7 @@ export class PiResourcesHandler {
           res.status(404).json({ error: `MCP server ${serverName} not found` });
           return true;
         }
-        this.writeMcpStatus(this.mcpStatusKey(directory, serverName), { status: 'disabled' });
+        this.mcpState.write(directory, serverName, { status: 'disabled' });
       }
       this.deps.events.emit('mcp.status.changed', { server: serverName }, { directory });
       res.status(204).end();
@@ -769,18 +620,15 @@ export class PiResourcesHandler {
       return true;
     }
 
-    if (req.method === 'GET' && pathname === '/api/websearch/provider') {
-      res.json({ location, data: [] });
-      return true;
-    }
-
-    if (req.method === 'POST' && pathname === '/api/websearch') {
-      res.json({ location, data: [] });
+    if (await handlePluginAndWebSearchRequest(req, res, pathname, directory, location, {
+      authPath: this.deps.models.authPath,
+      events: this.deps.events,
+    })) {
       return true;
     }
 
     if (req.method === 'GET' && pathname === '/api/experimental/usage/limits') {
-      res.json({ location, data: null });
+      res.json({ location, data: await this.deps.models.usageLimits() });
       return true;
     }
 

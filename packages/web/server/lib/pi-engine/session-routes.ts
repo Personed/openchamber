@@ -15,6 +15,10 @@ import {
 } from './contracts.js';
 import { paginateProjectedMessages, projectEntriesToWireMessages, extractSessionAssets } from './session-projection.js';
 import type { InboxItem, PiSessionRuntime } from './session-runtime.js';
+import { computeContextRaw, computeContextUsage, type SessionStatsQuery } from './session-store.js';
+import { resolveSkillChunk } from './prompt-payload.js';
+import { mergedConfigFor, shareMode } from './config-parity.js';
+import { nextEngineId } from './contracts.js';
 
 const toWireInboxItem = (item: InboxItem): JsonObject => ({
   id: item.id,
@@ -136,7 +140,19 @@ export const handleSessionHttpRequest = async (
   }
 
   if (req.method === 'GET' && pathname === '/api/experimental/session/stats') {
-    res.json({ location, data: runtime.computeStats() });
+    const num = <Value>(value: Value): number | undefined => {
+      const parsed = isString(value) ? Number(value) : Number.NaN;
+      return Number.isFinite(parsed) ? parsed : undefined;
+    };
+    const toolsRaw = asNonEmptyString(req.query?.tools);
+    const query: SessionStatsQuery = {
+      from: num(req.query?.from),
+      to: num(req.query?.to),
+      project: asNonEmptyString(req.query?.project) ?? undefined,
+      timezone: asNonEmptyString(req.query?.timezone) ?? undefined,
+      tools: toolsRaw === 'none' || toolsRaw === 'detail' ? toolsRaw : 'summary',
+    };
+    res.json({ location, data: runtime.computeStats(query) });
     return true;
   }
 
@@ -232,7 +248,7 @@ export const handleSessionHttpRequest = async (
         res.status(400).json({ error: 'agent is required' });
         return true;
       }
-      runtime.switchAgent(record, agent);
+      await runtime.switchAgent(record, agent);
       res.status(204).end();
       return true;
     }
@@ -261,6 +277,27 @@ export const handleSessionHttpRequest = async (
       const body = isRecord(req.body) ? req.body : {};
       const inboxItem = await runtime.enqueueOrRunPrompt(record, toJsonObject(body));
       res.json({ location: sessionLoc, data: toWireInboxItem(inboxItem) });
+      return true;
+    }
+
+    if (subPath === 'share' && (req.method === 'POST' || req.method === 'DELETE')) {
+      if (req.method === 'DELETE') {
+        runtime.setShare(record, undefined);
+        res.status(204).end();
+        return true;
+      }
+      const mode = shareMode(mergedConfigFor(record.directory));
+      if (mode === 'disabled') {
+        res.status(403).json({
+          _tag: 'ForbiddenError',
+          message: 'Session sharing is disabled by config (share: "disabled")',
+          error: 'Session sharing is disabled by config (share: "disabled")',
+        });
+        return true;
+      }
+      const share = record.share ?? { id: nextEngineId('share'), mode: 'manual' as const, time: Date.now() };
+      runtime.setShare(record, share);
+      res.json({ location: sessionLoc, data: { ...share, sessionID: record.id } });
       return true;
     }
 
@@ -525,6 +562,23 @@ export const handleSessionHttpRequest = async (
     }
 
     if (req.method === 'POST' && subPath === 'skill') {
+      const body = isRecord(req.body) ? req.body : {};
+      const skillID = asNonEmptyString(body.id) ?? asNonEmptyString(body.name);
+      if (!skillID) {
+        res.status(400).json({ error: 'id is required' });
+        return true;
+      }
+      const chunk = resolveSkillChunk(skillID, {
+        directory: record.directory,
+        agentDir: runtime.deps.agentDir,
+      });
+      await runtime.enqueueOrRunSynthetic(record, {
+        text: chunk,
+        description: `Skill: ${skillID}`,
+        metadata: { source: 'skill', skill: skillID },
+        delivery: 'steer',
+        resume: body.resume === true,
+      });
       res.status(204).end();
       return true;
     }
@@ -536,15 +590,21 @@ export const handleSessionHttpRequest = async (
     }
 
     if (req.method === 'GET' && (subPath === 'context/usage' || subPath === 'context/raw')) {
-      const usage = runtime.getContextUsage(sessionID);
+      const entries = runtime.readSessionEntries(record);
+      if (subPath === 'context/raw') {
+        res.json({ location: sessionLoc, data: computeContextRaw(record, entries) });
+        return true;
+      }
+      const live = runtime.getContextUsage(sessionID);
+      const piModel = record.model
+        ? runtime.deps.models.resolvePiModel(record.model.providerID, record.model.id)
+        : null;
       res.json({
         location: sessionLoc,
-        data: {
-          tokens: usage?.tokens ?? 0,
-          contextWindow: usage?.contextWindow ?? 128_000,
-          percent: usage?.percent ?? 0,
-          buckets: [],
-        },
+        data: computeContextUsage(record, entries, {
+          limit: live?.contextWindow ?? piModel?.contextWindow ?? 128_000,
+          liveTokens: live?.tokens ?? null,
+        }),
       });
       return true;
     }

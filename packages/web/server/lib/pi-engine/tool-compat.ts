@@ -13,7 +13,10 @@ import { isBoolean, isRecord, isString } from '../shared/object-guards.js';
 import { createPatchToolDefinition } from './patch-tool.js';
 import type { ShellJobsRuntime } from './shell-jobs.js';
 import { createSubagentToolDefinition, type SubagentToolRunner } from './subagent-tool.js';
+import { createLspToolDefinition } from './lsp-tool.js';
+import { createTodoWriteToolDefinition } from './todowrite-tool.js';
 import { createWebFetchToolDefinition } from './webfetch-tool.js';
+import { createWebSearchToolDefinition } from './websearch-tool.js';
 
 type CustomToolEntry = NonNullable<CreateAgentSessionOptions['customTools']>[number];
 
@@ -189,6 +192,7 @@ export interface PiCompatToolsOptions {
   directory?: string | undefined;
   shellJobs?: ShellJobsRuntime | undefined;
   subagentRunner?: SubagentToolRunner | undefined;
+  authPath?: string | undefined;
 }
 
 export const createPiCompatTools = (
@@ -204,9 +208,24 @@ export const createPiCompatTools = (
     buildCompatGrepTool(opts.cwd),
     createPatchToolDefinition(opts.cwd),
     createWebFetchToolDefinition(),
+    createWebSearchToolDefinition({
+      directory: opts.directory ?? opts.cwd,
+      authPath: opts.authPath,
+    }),
+    createLspToolDefinition({ directory: opts.directory ?? opts.cwd }),
   ];
+  if (opts.sessionID) tools.push(createTodoWriteToolDefinition(opts.sessionID));
   if (opts.subagentRunner && opts.sessionID) {
     tools.push(createSubagentToolDefinition(opts.sessionID, opts.directory ?? opts.cwd, opts.subagentRunner));
   }
   return tools;
 };
+
+export const buildSessionCustomTools = (
+  options: PiCompatToolsOptions,
+  plugins: { tools: NonNullable<CreateAgentSessionOptions['customTools']>; removedTools: string[] },
+): NonNullable<CreateAgentSessionOptions['customTools']> => [
+  ...createPiCompatTools(options).filter((tool) => !plugins.removedTools.includes(tool.name)
+    && !plugins.tools.some((pluginTool) => pluginTool.name === tool.name)),
+  ...plugins.tools,
+];

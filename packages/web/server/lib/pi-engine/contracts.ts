@@ -171,6 +171,7 @@ export interface SessionRecord {
     files?: JsonObject[];
   };
   sessionFile?: string;
+  share?: { id: string; mode: 'manual' | 'auto'; time: number };
 }
 
 export const CONVERSATION_REVERT_MARKER = 'openchamber:conversation-revert:v1';
@@ -238,6 +239,7 @@ export const toWireSessionInfo = (record: SessionRecord): JsonObject => {
     }));
   }
   if (record.revert) info.revert = toWireSessionRevert(record.revert);
+  if (record.share) info.share = { ...record.share };
   return info;
 };
 

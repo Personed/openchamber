@@ -15,6 +15,8 @@ import {
 } from './contracts.js';
 import type { PiEventHub } from './events.js';
 import { buildQuestionAnswer } from './question-answer.js';
+import { agentDisablesTool, type ResolvedAgent } from './agents.js';
+import { formatterTargetFiles, runFormattersForFile } from './config-parity.js';
 import {
   extractToolResource,
   normalizeToolAction,
@@ -125,25 +127,21 @@ export class PiPermissionsAndForms {
     resource: string,
     directory: string,
     sessionRules: ReadonlyArray<PermissionRule>,
+    agentRules: ReadonlyArray<PermissionRule> = [],
   ): 'allow' | 'deny' | 'ask' {
     const projectID = projectIdForDirectory(directory);
     let effect: 'allow' | 'deny' | 'ask' = 'allow';
-    for (const rule of readConfiguredPermissionRules(directory)) {
-      if (wildcardMatch(rule.action, action) && resourceMatchesPattern(rule.resource, resource, directory)) {
-        effect = rule.effect;
+    const apply = (rules: Iterable<PermissionRule>) => {
+      for (const rule of rules) {
+        if (wildcardMatch(rule.action, action) && resourceMatchesPattern(rule.resource, resource, directory)) {
+          effect = rule.effect;
+        }
       }
-    }
-    for (const rule of sessionRules) {
-      if (wildcardMatch(rule.action, action) && resourceMatchesPattern(rule.resource, resource, directory)) {
-        effect = rule.effect;
-      }
-    }
-    for (const rule of this.savedRules.values()) {
-      if (rule.projectID !== projectID) continue;
-      if (wildcardMatch(rule.action, action) && resourceMatchesPattern(rule.resource, resource, directory)) {
-        effect = rule.effect;
-      }
-    }
+    };
+    apply(readConfiguredPermissionRules(directory));
+    apply(sessionRules);
+    apply(Array.from(this.savedRules.values()).filter((rule) => rule.projectID === projectID));
+    apply(agentRules);
     return effect;
   }
 
@@ -153,25 +151,54 @@ export class PiPermissionsAndForms {
     getRules: () => ReadonlyArray<PermissionRule>,
     getSystemInstructions?: () => string | null,
     getPermissionMode?: () => string | undefined,
+    getAgent?: () => ResolvedAgent | undefined,
   ): ExtensionFactory {
     return (api: ExtensionAPI) => {
       api.on('before_provider_headers', (event) => {
         event.headers['x-opencode-session-id'] = sessionID;
       });
 
-      if (getSystemInstructions) {
-        api.on('before_agent_start', (event) => {
-          const extra = getSystemInstructions();
-          if (!extra) return undefined;
-          return { systemPrompt: `${event.systemPrompt}\n\n${extra}` };
-        });
-      }
+      const removedByAgent = new Set<string>();
+      api.on('before_agent_start', (event) => {
+        const agent = getAgent?.();
+        if (agent) {
+          const active = api.getActiveTools();
+          const registered = new Set(api.getAllTools().map((tool) => tool.name));
+          const desired = active.filter((name) => !agentDisablesTool(agent, name));
+          for (const name of active) {
+            if (agentDisablesTool(agent, name)) removedByAgent.add(name);
+          }
+          for (const name of Array.from(removedByAgent)) {
+            if (!agentDisablesTool(agent, name)) {
+              removedByAgent.delete(name);
+              if (registered.has(name) && !desired.includes(name)) desired.push(name);
+            }
+          }
+          if (desired.length !== active.length || desired.some((name, index) => name !== active[index])) {
+            api.setActiveTools(desired);
+          }
+        }
+        const parts = [agent?.system?.trim() ? agent.system : event.systemPrompt];
+        if (agent?.instructions?.trim()) parts.push(agent.instructions);
+        const extra = getSystemInstructions?.();
+        if (extra) parts.push(extra);
+        const systemPrompt = parts.join('\n\n');
+        return systemPrompt === event.systemPrompt ? undefined : { systemPrompt };
+      });
+
+      api.on('tool_result', async (event) => {
+        if (event.isError) return undefined;
+        for (const file of formatterTargetFiles(event.toolName, toJsonObject(event.input))) {
+          await runFormattersForFile(directory, file);
+        }
+        return undefined;
+      });
 
       api.on('tool_call', async (event) => {
         const inputObj = toJsonObject(event.input);
         const action = normalizeToolAction(event.toolName);
         const resource = extractToolResource(event.toolName, inputObj);
-        const decision = this.evaluatePermission(action, resource, directory, getRules());
+        const decision = this.evaluatePermission(action, resource, directory, getRules(), getAgent?.()?.permissions ?? []);
         if (decision === 'allow') return undefined;
         if (decision === 'deny') {
           return { block: true, reason: permissionRejectionReason(`Permission denied for ${action} (${resource})`) };

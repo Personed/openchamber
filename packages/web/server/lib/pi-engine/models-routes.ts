@@ -20,7 +20,9 @@ export const handleModelsAndAuthHttpRequest = async (
   if (req.method === 'GET' && pathname === '/api/provider') {
     await runtime.syncConfigProviders(directory);
     const configured = await runtime.getConfiguredProviderSet();
-    const providers = runtime.modelRuntime.getProviders().map((p) => runtime.toWireProvider(p, configured));
+    const providers = runtime.modelRuntime.getProviders()
+      .filter((p) => runtime.isProviderEnabled(p.id))
+      .map((p) => runtime.toWireProvider(p, configured));
     res.json({ location, data: providers });
     return true;
   }
@@ -30,7 +32,7 @@ export const handleModelsAndAuthHttpRequest = async (
     await runtime.syncConfigProviders(directory);
     const providerID = decodeURIComponent(providerMatch[1] ?? '');
     const provider = runtime.modelRuntime.getProvider(providerID);
-    if (!provider) {
+    if (!provider || !runtime.isProviderEnabled(providerID)) {
       res.status(404).json({ error: `Provider ${providerID} not found` });
       return true;
     }
@@ -49,9 +51,25 @@ export const handleModelsAndAuthHttpRequest = async (
       : (isString(rawTypes) ? new Set(rawTypes.split(',').map((s) => s.trim()).filter(Boolean)) : null);
     const wireModels = runtime.modelRuntime
       .getAllModels()
+      .filter((m) => runtime.isProviderEnabled(m.provider))
       .map((m) => runtime.toWireModel(m, configured, explicitOpenCode))
       .filter((m) => !typeFilter || (isString(m.type) && typeFilter.has(m.type)));
     res.json({ location, data: wireModels });
+    return true;
+  }
+
+  if (req.method === 'POST' && (pathname === '/api/model/refresh' || pathname === '/api/provider/refresh')) {
+    await runtime.syncConfigProviders(directory);
+    const body = isRecord(req.body) ? req.body : {};
+    const providers = Array.isArray(body.providers)
+      ? body.providers.filter(isString)
+      : undefined;
+    const refreshOptions: Parameters<typeof runtime.refreshCatalog>[1] = {
+      force: body.force !== false,
+    };
+    if (providers && providers.length > 0) refreshOptions.providers = providers;
+    const result = await runtime.refreshCatalog(directory, refreshOptions);
+    res.json({ location, data: result });
     return true;
   }
 

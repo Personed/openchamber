@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { ImageContent } from '@earendil-works/pi-ai';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
+import type { Usage } from '@earendil-works/pi-ai';
 import type { JsonObject } from '../shared/json-values.js';
 import { asNonEmptyString, isNumber, isRecord, isString } from '../shared/object-guards.js';
 import {
@@ -16,11 +16,7 @@ import {
 } from './contracts.js';
 import { splitGitPatch } from './snapshots.js';
 
-export interface PromptPayloadResult {
-  promptText: string;
-  images: ImageContent[];
-  userPayload: JsonObject;
-}
+export { buildPromptPayload, extractPdfText, type PromptPayloadOptions, type PromptPayloadResult } from './prompt-payload.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -108,6 +104,13 @@ export const loadSessionIndex = (
           record.fork.boundary = { messageID: entry.fork.boundary.messageID };
         }
       }
+      if (isRecord(entry.share) && isString(entry.share.id)) {
+        record.share = {
+          id: entry.share.id,
+          mode: entry.share.mode === 'auto' ? 'auto' : 'manual',
+          time: isNumber(entry.share.time) ? entry.share.time : record.time.created,
+        };
+      }
       if (isRecord(entry.revert) && isString(entry.revert.messageID)) {
         record.revert = { messageID: entry.revert.messageID };
         if (isString(entry.revert.partID)) record.revert.partID = entry.revert.partID;
@@ -171,6 +174,7 @@ export const persistSessionIndex = (
       if (record.revert) serialized.revert = toJsonObject(record.revert);
       if (record.permissions) serialized.permissions = record.permissions.map((r) => ({ ...r }));
       if (record.sessionFile) serialized.sessionFile = record.sessionFile;
+      if (record.share) serialized.share = { ...record.share };
       data[id] = serialized;
     }
     fs.writeFileSync(indexPath, JSON.stringify(data, null, 2));
@@ -254,96 +258,215 @@ export const listSessionProjects = (
   return Array.from(byId.values());
 };
 
+export interface SessionStatsQuery {
+  from?: number | undefined;
+  to?: number | undefined;
+  project?: string | undefined;
+  timezone?: string | undefined;
+  tools?: 'none' | 'summary' | 'detail' | undefined;
+}
+
+interface StatsTokens {
+  input: number;
+  output: number;
+  reasoning: number;
+  cache: { read: number; write: number };
+}
+
+const emptyTokens = (): StatsTokens => ({ input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } });
+
+const addUsage = (tokens: StatsTokens, usage: Usage | undefined): number => {
+  if (!usage) return 0;
+  tokens.input += usage.input;
+  tokens.output += usage.output;
+  tokens.reasoning += usage.reasoning ?? 0;
+  tokens.cache.read += usage.cacheRead;
+  tokens.cache.write += usage.cacheWrite;
+  return usage.cost.total;
+};
+
+const mergeTokens = (target: StatsTokens, source: StatsTokens): void => {
+  target.input += source.input;
+  target.output += source.output;
+  target.reasoning += source.reasoning;
+  target.cache.read += source.cache.read;
+  target.cache.write += source.cache.write;
+};
+
+const dayKey = (timestamp: number, timezone: string): string => {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: timezone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date(timestamp));
+  } catch {
+    return new Date(timestamp).toISOString().slice(0, 10);
+  }
+};
+
 export const computeSessionStats = (
   records: Map<string, SessionRecord>,
   readEntries: (record: SessionRecord) => SessionEntry[],
+  query: SessionStatsQuery = {},
 ): JsonObject => {
+  const to = query.to ?? Date.now();
+  const timezone = query.timezone ?? 'UTC';
+  let oldest = Number.POSITIVE_INFINITY;
   let prompts = 0;
   let steps = 0;
   let cost = 0;
-  const tokens = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } };
+  const tokens = emptyTokens();
+  const activity = new Map<string, number>();
+  const models = new Map<string, { providerID: string; id: string; steps: number; tokens: StatsTokens; cost: number }>();
+  const toolUsage = new Map<string, { name: string; calls: number; succeeded: number; failed: number; durations: number[] }>();
+  const toolStarts = new Map<string, { name: string; at: number }>();
+  let activeSessions = 0;
+  let activeSubagents = 0;
+
   for (const record of records.values()) {
-    cost += record.cost;
-    tokens.input += record.tokens.input;
-    tokens.output += record.tokens.output;
-    tokens.reasoning += record.tokens.reasoning;
-    tokens.cache.read += record.tokens.cache.read;
-    tokens.cache.write += record.tokens.cache.write;
+    if (query.project && record.projectID !== query.project) continue;
+    let recordActive = false;
     for (const entry of readEntries(record)) {
-      if (entry.type === 'message') {
-        if (entry.message.role === 'user') prompts++;
-        if (entry.message.role === 'assistant') steps++;
+      const message = entry.type === 'message' ? entry.message : null;
+      const timestamp = message && 'timestamp' in message
+        ? message.timestamp
+        : Date.parse(entry.timestamp);
+      if (Number.isFinite(timestamp)) oldest = Math.min(oldest, timestamp);
+      const inRange = Number.isFinite(timestamp)
+        && timestamp >= (query.from ?? 0)
+        && timestamp < to;
+      if (entry.type === 'compaction' && inRange) {
+        cost += addUsage(tokens, entry.usage);
+        continue;
+      }
+      if (entry.type !== 'message' || !message || !inRange) continue;
+      if (message.role === 'user') {
+        prompts += 1;
+        recordActive = true;
+      } else if (message.role === 'assistant') {
+        steps += 1;
+        recordActive = true;
+        const day = dayKey(timestamp, timezone);
+        activity.set(day, (activity.get(day) ?? 0) + 1);
+        const stepTokens = emptyTokens();
+        const stepCost = addUsage(stepTokens, message.usage);
+        cost += stepCost;
+        mergeTokens(tokens, stepTokens);
+        const providerID = message.provider || 'unknown';
+        const modelID = message.model || 'unknown';
+        const key = `${providerID}\0${modelID}`;
+        const modelEntry = models.get(key) ?? {
+          providerID,
+          id: modelID,
+          steps: 0,
+          tokens: emptyTokens(),
+          cost: 0,
+        };
+        modelEntry.steps += 1;
+        modelEntry.cost += stepCost;
+        mergeTokens(modelEntry.tokens, stepTokens);
+        models.set(key, modelEntry);
+        for (const part of message.content) {
+          if (part.type === 'toolCall') {
+            toolStarts.set(part.id, { name: part.name, at: timestamp });
+          }
+        }
+      } else if (message.role === 'toolResult') {
+        const name = message.toolName || 'unknown';
+        const usage = toolUsage.get(name) ?? { name, calls: 0, succeeded: 0, failed: 0, durations: [] };
+        usage.calls += 1;
+        if (message.isError === true) usage.failed += 1;
+        else usage.succeeded += 1;
+        const callID = message.toolCallId;
+        const started = toolStarts.get(callID);
+        if (started) {
+          usage.durations.push(Math.max(0, timestamp - started.at));
+          toolStarts.delete(callID);
+        }
+        toolUsage.set(name, usage);
       }
     }
+    if (recordActive) {
+      activeSessions += 1;
+      if (record.parentID) activeSubagents += 1;
+    }
   }
+
+  const activityList = [...activity.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([date, daySteps]) => ({ date, steps: daySteps }));
+  let streak = 0;
+  if (activityList.length > 0) {
+    const days = new Set(activityList.map((day) => day.date));
+    const lastDay = activityList[activityList.length - 1]?.date ?? '';
+    let cursor = Date.parse(`${lastDay}T00:00:00Z`);
+    while (days.has(new Date(cursor).toISOString().slice(0, 10))) {
+      streak += 1;
+      cursor -= 86_400_000;
+    }
+    const rangeEndDay = dayKey(to - 1, timezone);
+    const gapDays = Math.round(
+      (Date.parse(`${rangeEndDay}T00:00:00Z`) - Date.parse(`${lastDay}T00:00:00Z`)) / 86_400_000,
+    );
+    if (gapDays > 1) streak = 0;
+  }
+
+  const totals = {
+    calls: [...toolUsage.values()].reduce((sum, tool) => sum + tool.calls, 0),
+    succeeded: [...toolUsage.values()].reduce((sum, tool) => sum + tool.succeeded, 0),
+    failed: [...toolUsage.values()].reduce((sum, tool) => sum + tool.failed, 0),
+    unfinished: toolStarts.size,
+  };
+  const toolsMode = query.tools ?? 'summary';
+  const tools: JsonObject = toolsMode === 'none'
+    ? { mode: 'none' }
+    : toolsMode === 'detail'
+      ? {
+          mode: 'detail',
+          totals,
+          usage: [...toolUsage.values()]
+            .sort((a, b) => b.calls - a.calls)
+            .map((tool) => {
+              const sorted = [...tool.durations].sort((a, b) => a - b);
+              const entry: JsonObject = {
+                name: tool.name,
+                calls: tool.calls,
+                succeeded: tool.succeeded,
+                failed: tool.failed,
+                unfinished: 0,
+              };
+              if (sorted.length > 0) entry.durationP50 = sorted[Math.floor(sorted.length / 2)] ?? 0;
+              return entry;
+            }),
+        }
+      : { mode: 'summary', totals };
+
   return {
-    range: { from: 0, to: Date.now() },
-    sessions: records.size,
-    subagents: Array.from(records.values()).filter((r) => Boolean(r.parentID)).length,
+    range: {
+      from: query.from ?? (Number.isFinite(oldest) ? oldest : to),
+      to,
+    },
+    sessions: activeSessions,
+    subagents: activeSubagents,
     prompts,
     steps,
-    tokens,
+    tokens: { ...tokens, cache: { ...tokens.cache } },
     cost,
-    tools: {},
-    activeDays: 1,
-    streak: 1,
-    activity: [],
-    models: [],
+    tools,
+    activeDays: activityList.length,
+    streak,
+    activity: activityList,
+    models: [...models.values()]
+      .sort((a, b) => b.steps - a.steps)
+      .map((model) => ({
+        model: { providerID: model.providerID, id: model.id },
+        steps: model.steps,
+        tokens: { ...model.tokens, cache: { ...model.tokens.cache } },
+        cost: model.cost,
+      })),
   };
-};
-
-export const buildPromptPayload = (
-  _extraInstructions: Map<string, string> | undefined,
-  body: JsonObject,
-): PromptPayloadResult => {
-  const rawText = isString(body.text) ? body.text : '';
-  const images: ImageContent[] = [];
-  const fileContextChunks: string[] = [];
-  const normalizedFiles: JsonObject[] = [];
-
-  if (Array.isArray(body.files)) {
-    for (const file of body.files) {
-      if (!isRecord(file)) continue;
-      let mime = asNonEmptyString(file.mime) ?? 'application/octet-stream';
-      let data = asNonEmptyString(file.data);
-      const name = asNonEmptyString(file.name) ?? asNonEmptyString(file.filename);
-      const uri = asNonEmptyString(file.uri) ?? asNonEmptyString(file.url);
-      let source: JsonObject = isRecord(file.source) ? toJsonObject(file.source) : { type: 'inline' };
-      if (uri) {
-        const dataMatch = uri.match(/^data:([^;,]+)?(?:;charset=[^;,]+)?;base64,(.*)$/s);
-        if (dataMatch) {
-          if (dataMatch[1]) mime = dataMatch[1];
-          data = dataMatch[2] ?? '';
-          source = { type: 'inline' };
-        } else if (!isRecord(file.source)) {
-          source = { type: 'uri', uri };
-        }
-      }
-      const normalizedFile: JsonObject = { mime, source };
-      if (data !== null) normalizedFile.data = data;
-      if (name) normalizedFile.name = name;
-      normalizedFiles.push(normalizedFile);
-
-      if (data && mime.startsWith('image/')) {
-        images.push({ type: 'image', data, mimeType: mime });
-      } else if (data && mime.startsWith('text/')) {
-        try {
-          const decoded = Buffer.from(data, 'base64').toString('utf8');
-          fileContextChunks.push(`<file name="${name ?? 'file'}">\n${decoded}\n</file>`);
-        } catch {
-          continue;
-        }
-      }
-    }
-  }
-
-  const promptText = [rawText, ...fileContextChunks].filter((part) => part.length > 0).join('\n\n');
-  const userPayload: JsonObject = { text: rawText };
-  if (normalizedFiles.length > 0) userPayload.files = normalizedFiles;
-  if (Array.isArray(body.agents) && body.agents.length > 0) userPayload.agents = body.agents;
-  if (Array.isArray(body.skills) && body.skills.length > 0) userPayload.skills = body.skills;
-  if (isRecord(body.metadata)) userPayload.metadata = toJsonObject(body.metadata);
-  return { promptText, images, userPayload };
 };
 
 export const formatProjectedTranscript = (messages: ReadonlyArray<JsonObject>): string =>
@@ -361,3 +484,147 @@ export const formatProjectedTranscript = (messages: ReadonlyArray<JsonObject>): 
     })
     .filter(Boolean)
     .join('\n\n');
+
+const estimateTokens = (text: string): number => Math.ceil(text.length / 4);
+
+type EntryMessage = Extract<SessionEntry, { type: 'message' }>['message'];
+
+const messageText = (message: EntryMessage): string => {
+  if (!('content' in message)) return '';
+  if (isString(message.content)) return message.content;
+  return message.content
+    .map((part) => ('text' in part && isString(part.text) ? part.text : ''))
+    .join('\n');
+};
+
+export const computeContextUsage = (
+  record: SessionRecord,
+  entries: SessionEntry[],
+  options: { limit: number; liveTokens?: number | null | undefined },
+): JsonObject => {
+  let compactionCount = 0;
+  let lastUsage: Usage | null = null;
+  let chatTokens = 0;
+  let reasoningTokens = 0;
+  let mediaCount = 0;
+  let skillCount = 0;
+  let agentCount = 0;
+  const steps: JsonObject[] = [];
+  const cacheSession = { input: 0, cacheRead: 0, cacheWrite: 0 };
+  let seq = 0;
+  for (const entry of entries) {
+    seq += 1;
+    if (entry.type === 'compaction') compactionCount += 1;
+    if (entry.type === 'custom' && entry.customType === 'openchamber-user-meta') {
+      const data = isRecord(entry.data) ? entry.data : {};
+      const payload = isRecord(data.payload) ? data.payload : {};
+      if (Array.isArray(payload.skills)) skillCount += payload.skills.length;
+      if (Array.isArray(payload.agents)) agentCount += payload.agents.length;
+      if (Array.isArray(payload.files)) {
+        mediaCount += payload.files.filter(
+          (file) => isRecord(file) && isString(file.mime) && file.mime.startsWith('image/'),
+        ).length;
+      }
+    }
+    if (entry.type !== 'message') continue;
+    const message = entry.message;
+    if (message.role === 'user' || message.role === 'toolResult' || message.role === 'assistant') {
+      chatTokens += estimateTokens(messageText(message));
+    }
+    if (message.role === 'assistant') {
+      const usage = message.usage;
+      lastUsage = usage;
+      reasoningTokens += usage.reasoning ?? 0;
+      cacheSession.input += usage.input;
+      cacheSession.cacheRead += usage.cacheRead;
+      cacheSession.cacheWrite += usage.cacheWrite;
+      const prompt = usage.input + usage.cacheRead + usage.cacheWrite;
+      steps.push({
+        seq,
+        messageID: entry.id,
+        prompt,
+        input: usage.input,
+        output: usage.output,
+        reasoning: usage.reasoning ?? 0,
+        cacheRead: usage.cacheRead,
+        cacheWrite: usage.cacheWrite,
+        delta: prompt,
+        label: message.model || 'assistant',
+      });
+    }
+  }
+  const measured = options.liveTokens ?? (lastUsage ? lastUsage.totalTokens : chatTokens);
+  const buckets: JsonObject[] = [
+    { id: 'chat', tokens: chatTokens, count: steps.length, items: [] },
+  ];
+  if (reasoningTokens > 0) buckets.push({ id: 'reasoning', tokens: reasoningTokens, count: steps.length, items: [] });
+  if (mediaCount > 0) buckets.push({ id: 'media', tokens: 0, count: mediaCount, items: [] });
+  if (skillCount > 0) buckets.push({ id: 'skills', tokens: 0, count: skillCount, items: [] });
+  if (agentCount > 0) buckets.push({ id: 'agents', tokens: 0, count: agentCount, items: [] });
+  if (compactionCount > 0) buckets.push({ id: 'compaction', tokens: 0, count: compactionCount, items: [] });
+  const window: JsonObject = {
+    measured,
+    limit: options.limit,
+    lastOutput: lastUsage?.output ?? 0,
+    lastReasoning: lastUsage?.reasoning ?? 0,
+  };
+  if (record.model) window.model = { providerID: record.model.providerID, id: record.model.id };
+  return {
+    sessionID: record.id,
+    throughSeq: seq,
+    compacted: compactionCount > 0,
+    compactionCount,
+    estimatedTotal: measured,
+    window,
+    cache: {
+      last: {
+        input: lastUsage?.input ?? 0,
+        cacheRead: lastUsage?.cacheRead ?? 0,
+        cacheWrite: lastUsage?.cacheWrite ?? 0,
+      },
+      session: cacheSession,
+      misses: 0,
+    },
+    media: { count: mediaCount, bytes: 0 },
+    prompt: { source: 'estimated', system: [], tools: [] },
+    buckets,
+    steps,
+  };
+};
+
+export const computeContextRaw = (
+  record: SessionRecord,
+  entries: SessionEntry[],
+): JsonObject => {
+  const parts: JsonObject[] = [];
+  let seq = 0;
+  let measuredPrompt = 0;
+  for (const entry of entries) {
+    seq += 1;
+    if (entry.type !== 'message') continue;
+    const message = entry.message;
+    const role = message.role === 'assistant'
+      ? 'assistant'
+      : (message.role === 'toolResult' ? 'tool' : 'user');
+    const text = messageText(message);
+    if (!text) continue;
+    measuredPrompt += estimateTokens(text);
+    parts.push({
+      slot: 'messages',
+      role,
+      label: role,
+      chars: text.length,
+      tokens: estimateTokens(text),
+      text,
+    });
+  }
+  const raw: JsonObject = {
+    sessionID: record.id,
+    throughSeq: seq,
+    source: 'estimated',
+    measuredPrompt,
+    parts,
+  };
+  if (record.model) raw.model = { providerID: record.model.providerID, id: record.model.id };
+  return raw;
+};

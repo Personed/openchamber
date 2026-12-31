@@ -14,6 +14,16 @@ export interface McpServerConfig {
   headers?: Record<string, string> | undefined;
   cwd?: string | undefined;
   startupTimeoutMs?: number | undefined;
+  executionTimeoutMs?: number | undefined;
+  codemode?: boolean | undefined;
+  oauth?: {
+    clientId?: string | undefined;
+    clientSecret?: string | undefined;
+    scope?: string | undefined;
+    callbackPort?: number | undefined;
+    callbackUrl?: string | undefined;
+    authServerMetadataUrl?: string | undefined;
+  } | false | undefined;
 }
 
 export interface McpProbeResult {
@@ -84,6 +94,21 @@ export const collectMcpServerConfigs = (directory: string): McpServerConfig[] =>
     if (isString(raw.cwd) && raw.cwd.trim()) item.cwd = raw.cwd;
     const timeout = isRecord(raw.timeout) ? raw.timeout.startup : undefined;
     if (isNumber(timeout) && timeout > 0) item.startupTimeoutMs = timeout;
+    const execution = isRecord(raw.timeout) ? raw.timeout.execution : undefined;
+    if (isNumber(execution) && execution > 0) item.executionTimeoutMs = execution;
+    if (raw.codemode === true) item.codemode = true;
+    if (raw.oauth === false) {
+      item.oauth = false;
+    } else if (isRecord(raw.oauth)) {
+      const oauth: NonNullable<Exclude<McpServerConfig['oauth'], false>> = {};
+      if (isString(raw.oauth.client_id)) oauth.clientId = raw.oauth.client_id;
+      if (isString(raw.oauth.client_secret)) oauth.clientSecret = raw.oauth.client_secret;
+      if (isString(raw.oauth.scope)) oauth.scope = raw.oauth.scope;
+      if (isNumber(raw.oauth.callback_port)) oauth.callbackPort = raw.oauth.callback_port;
+      if (isString(raw.oauth.redirect_uri)) oauth.callbackUrl = raw.oauth.redirect_uri;
+      if (isString(raw.oauth.auth_server_metadata_url)) oauth.authServerMetadataUrl = raw.oauth.auth_server_metadata_url;
+      item.oauth = oauth;
+    }
     out.push(item);
   }
   return out;

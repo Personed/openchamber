@@ -15,6 +15,7 @@ import { PiBlobStore } from './session-projection.js';
 import { PiSessionRuntime } from './session-runtime.js';
 import { ShellJobsRuntime } from './shell-jobs.js';
 import { createSubagentRunner } from './subagent-tool.js';
+import { McpConnectionState } from './mcp-runtime.js';
 
 export interface StartPiEngineOptions {
   defaultDirectory: string;
@@ -84,6 +85,7 @@ export const startPiEngineServer = async (options: StartPiEngineOptions): Promis
     events,
   });
   const shellJobs = new ShellJobsRuntime(events);
+  const mcpState = new McpConnectionState();
   let sessionsRef: PiSessionRuntime | null = null;
   const subagentRunner = createSubagentRunner(() => {
     if (!sessionsRef) throw new Error('Session runtime is not initialized');
@@ -98,6 +100,7 @@ export const startPiEngineServer = async (options: StartPiEngineOptions): Promis
     blobStore,
     shellJobs,
     subagentRunner,
+    mcpState,
   };
   if (options.inMemorySessions !== undefined) sessionDeps.inMemorySessions = options.inMemorySessions;
   if (options.onTurnFailed !== undefined) sessionDeps.onTurnFailed = options.onTurnFailed;
@@ -116,6 +119,7 @@ export const startPiEngineServer = async (options: StartPiEngineOptions): Promis
     shellJobs,
     getServerUrl: () => boundUrl,
     extraSkillDirs: options.extraSkillDirs,
+    mcpState,
   });
 
   const app = express();
@@ -164,7 +168,8 @@ export const startPiEngineServer = async (options: StartPiEngineOptions): Promis
       if (res.headersSent) return;
       const status = isRecord(error) && isNumber(error.statusCode) ? error.statusCode : 500;
       const message = error instanceof Error ? error.message : String(error);
-      res.status(status).json({ error: message });
+      const tag = isRecord(error) && isString(error._tag) ? error._tag : undefined;
+      res.status(status).json(tag ? { _tag: tag, message, error: message } : { error: message });
     }
   });
 
