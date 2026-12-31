@@ -6,6 +6,7 @@ import { isOpencodeNotFound, opencodeClient } from '@/lib/opencode/client';
 import { captureRuntimeInstance } from '@/lib/runtime-switch';
 import { holdPageLock, recoverUnconfirmedSends, type UnconfirmedSendServer } from '@/lib/unconfirmedSends';
 import { useSessionDraftsStore } from '@/stores/useSessionDraftsStore';
+import { useConfigStore } from '@/stores/useConfigStore';
 import { useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
 import { isChatDirectoryStillReferenced, waitForConnectionOrThrow } from '@/sync/session-actions';
 
@@ -48,10 +49,35 @@ export function useUnconfirmedSendRecovery(
     React.useEffect(() => {
         if (!runtimeKey) return;
         holdPageLock();
-        void recoverUnconfirmedSends(runtimeKey, {
-            shown: () => shownIdentityRef.current,
-            restore,
-            discardDraft: (workDraftId) => void useSessionDraftsStore.getState().discard(workDraftId).catch(() => undefined),
-        }, serverOfThisRuntime());
+        let cancelled = false;
+        let settled = false;
+        let running = false;
+        let retryWhenDone = false;
+        const attempt = async (): Promise<void> => {
+            if (cancelled || settled) return;
+            if (running) { retryWhenDone = true; return; }
+            running = true;
+            try {
+                settled = await recoverUnconfirmedSends(runtimeKey, {
+                    shown: () => shownIdentityRef.current,
+                    restore,
+                    discardDraft: (workDraftId) => void useSessionDraftsStore.getState().discard(workDraftId).catch(() => undefined),
+                }, serverOfThisRuntime()).catch(() => false);
+            } finally {
+                running = false;
+                if (retryWhenDone && !settled) {
+                    retryWhenDone = false;
+                    void attempt();
+                }
+            }
+        };
+        void attempt();
+        const unsubscribe = useConfigStore.subscribe((state, previous) => {
+            if (state.isConnected && !previous.isConnected) void attempt();
+        });
+        return () => {
+            cancelled = true;
+            unsubscribe();
+        };
     }, [runtimeKey, restore, shownIdentityRef]);
 }

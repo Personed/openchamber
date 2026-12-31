@@ -13,10 +13,13 @@ import { PiPermissionsAndForms } from './permissions-and-forms.js';
 import { PiResourcesHandler } from './resources.js';
 import { PiBlobStore } from './session-projection.js';
 import { PiSessionRuntime } from './session-runtime.js';
+import { ShellJobsRuntime } from './shell-jobs.js';
+import { createSubagentRunner } from './subagent-tool.js';
 
 export interface StartPiEngineOptions {
   defaultDirectory: string;
   agentDir?: string | undefined;
+  extraSkillDirs?: ReadonlyArray<string> | undefined;
   host?: string | undefined;
   port?: number | undefined;
   password?: string | undefined;
@@ -80,6 +83,12 @@ export const startPiEngineServer = async (options: StartPiEngineOptions): Promis
     defaultDirectory,
     events,
   });
+  const shellJobs = new ShellJobsRuntime(events);
+  let sessionsRef: PiSessionRuntime | null = null;
+  const subagentRunner = createSubagentRunner(() => {
+    if (!sessionsRef) throw new Error('Session runtime is not initialized');
+    return sessionsRef;
+  });
   const sessionDeps: Parameters<typeof PiSessionRuntime['prototype']['createSession']> extends never ? never : import('./session-runtime.js').SessionRuntimeDependencies = {
     agentDir,
     defaultDirectory,
@@ -87,10 +96,13 @@ export const startPiEngineServer = async (options: StartPiEngineOptions): Promis
     models,
     permissions,
     blobStore,
+    shellJobs,
+    subagentRunner,
   };
   if (options.inMemorySessions !== undefined) sessionDeps.inMemorySessions = options.inMemorySessions;
   if (options.onTurnFailed !== undefined) sessionDeps.onTurnFailed = options.onTurnFailed;
   const sessions = new PiSessionRuntime(sessionDeps);
+  sessionsRef = sessions;
 
   let boundPort = 0;
   let boundUrl = '';
@@ -101,11 +113,14 @@ export const startPiEngineServer = async (options: StartPiEngineOptions): Promis
     events,
     models,
     sessions,
+    shellJobs,
     getServerUrl: () => boundUrl,
+    extraSkillDirs: options.extraSkillDirs,
   });
 
   const app = express();
   app.use(express.json({ limit: '25mb' }));
+  app.use(express.raw({ type: 'application/octet-stream', limit: '25mb' }));
 
   app.use((req: Request, res: Response, next) => {
     if (options.password && !verifyBasicAuth(req.headers.authorization, options.password)) {

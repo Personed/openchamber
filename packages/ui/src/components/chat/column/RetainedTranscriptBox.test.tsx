@@ -4,9 +4,29 @@ import { createPortal } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { OpenCode } from '@opencode/client';
 import { Window } from 'happy-dom';
+// SAFETY: both methods exist at runtime in bun's jest; only the local
+// bun:test types omit them.
+const fakeTimers = jest as typeof jest & {
+  runOnlyPendingTimers(): void;
+  clearAllTimers(): void;
+};
 
 const dom = new Window({ url: 'http://localhost/' });
-Object.assign(globalThis, { window: dom, document: dom.document, HTMLElement: dom.HTMLElement, localStorage: dom.localStorage, Event: dom.Event, CustomEvent: dom.CustomEvent, fetch: () => new Promise(() => {}), MutationObserver: dom.MutationObserver, requestAnimationFrame: dom.requestAnimationFrame.bind(dom), IS_REACT_ACT_ENVIRONMENT: true });
+// One manual clock for the whole file. Frames only run when a test drains
+// them, and window timers share the global clock that
+// jest.useFakeTimers() drives, instead of happy-dom's real ones. A real
+// frame or timer left over from an earlier step could otherwise fire
+// mid-assertion and flip the data-unseen/withdrawn state under test.
+const frames = new Map<number, (time: number) => void>();
+let nextFrameId = 0;
+const requestAnimationFrame = (run: (time: number) => void): number => {
+  const id = ++nextFrameId;
+  frames.set(id, run);
+  return id;
+};
+const cancelAnimationFrame = (id: number): void => { frames.delete(id); };
+Object.assign(globalThis, { window: dom, document: dom.document, HTMLElement: dom.HTMLElement, localStorage: dom.localStorage, Event: dom.Event, CustomEvent: dom.CustomEvent, fetch: () => new Promise(() => {}), MutationObserver: dom.MutationObserver, requestAnimationFrame, cancelAnimationFrame, IS_REACT_ACT_ENVIRONMENT: true });
+Object.assign(dom, { requestAnimationFrame, cancelAnimationFrame });
 const { KeepAlive } = await import('@/components/ui/KeepAlive');
 const { useSessionUIStore } = await import('@/sync/session-ui-store');
 const { isTranscriptCurrent, selectSession } = await import('@/sync/session-select');
@@ -40,9 +60,34 @@ const boxes = () => Object.fromEntries([...host.querySelectorAll<HTMLElement>('[
 const SHOWN = { skipped: false, laidOut: true };
 const SKIPPED = { skipped: true, laidOut: true };
 const withdrawn = (id: string) => boxOf(id)?.getAttribute('aria-hidden') === 'true';
+// Drain exactly the frames queued so far, as one paint, stamped with the
+// same clock performance.now() reads. Frames those callbacks queue wait
+// for the next drain.
+const paintFrame = () => act(async () => {
+  const pending = [...frames.values()];
+  frames.clear();
+  for (const run of pending) run(performance.now());
+});
+// MutationObserver callbacks are microtasks, so flush them inside act
+// before asserting on a style the observer is meant to restore.
+const settle = () => act(async () => { await Promise.resolve(); });
 
 beforeEach(async () => {
+  // Fake timers before anything mounts, so performance.now(), Date.now()
+  // and every setTimeout, global and window alike, start in the same clock
+  // domain; pass() is the only way time moves. Installing them mid-test
+  // left startedAt/lastInputAt stamped on the real clock while
+  // performance.now() restarted at zero.
+  jest.useFakeTimers();
+  // Point window timers at the fake ones just installed, so runNextTask
+  // and friends cannot escape onto happy-dom's real clock.
+  dom.setTimeout = globalThis.setTimeout;
+  dom.clearTimeout = globalThis.clearTimeout;
+  frames.clear();
   hiddenInLayoutEffects.length = 0;
+  // Anchor reader-input state at fake time zero instead of whatever a
+  // previous test left behind: the last input is now, from a pointer.
+  dom.dispatchEvent(new dom.Event('pointerdown'));
   host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
@@ -52,27 +97,30 @@ beforeEach(async () => {
   await column('b');
 });
 afterEach(async () => {
-  jest.useRealTimers();
   await act(async () => root.unmount());
+  frames.clear();
+  // Let a pending press finish opening (its paint task or paint-wait
+  // fallback) so press/preview state cannot leak into the next test, then
+  // drop whatever timers remain instead of letting them fire for real.
+  await act(async () => { fakeTimers.runOnlyPendingTimers(); });
   host.remove();
   await open(null);
+  fakeTimers.clearAllTimers();
+  jest.useRealTimers();
 });
 
 test('a transcript counts as unseen until the frame it is first painted in', async () => {
-  const frames: Array<() => void> = [];
-  const { requestAnimationFrame } = window;
-  window.requestAnimationFrame = (run) => frames.push(() => run(0));
   const unseen = () => ({ a: boxOf('a')?.hasAttribute('data-unseen'), b: boxOf('b')?.hasAttribute('data-unseen') });
   expect(unseen()).toEqual({ a: true, b: false });
   await press('a');
   expect(boxes()).toEqual({ a: SHOWN, b: SKIPPED });
   expect(unseen()).toEqual({ a: true, b: true });
-  await act(async () => { for (const run of frames.splice(0)) run(); });
+  await paintFrame();
   expect(unseen()).toEqual({ a: false, b: true });
-  window.requestAnimationFrame = requestAnimationFrame;
 });
 
-test('a hidden transcript is skipped as a whole and keeps its layout', () => {
+test('a hidden transcript is skipped as a whole and keeps its layout', async () => {
+  await settle();
   expect(boxes()).toEqual({ a: SKIPPED, b: SHOWN });
   expect(host.querySelector<HTMLElement>('[data-block="a"]')?.style.display).toBe('');
 });
@@ -86,10 +134,13 @@ test('the layout is kept before the chat that opens reads the page', async () =>
 test('a block hidden again by a later commit keeps its layout too', async () => {
   const block = host.querySelector<HTMLElement>('[data-block="a"]');
   await act(async () => block?.style.setProperty('display', 'none', 'important'));
+  await settle();
   expect(block?.style.display).toBe('');
   block?.style.setProperty('display', 'none', 'important');
+  await settle();
   expect(block?.style.display).toBe('');
   block?.style.setProperty('display', 'flex');
+  await settle();
   expect(block?.style.display).toBe('flex');
 });
 
@@ -158,6 +209,9 @@ test('a session opened without a press shows together with its column', async ()
   expect(boxes()).toEqual({ a: SHOWN, b: SKIPPED });
 });
 
+// Advancing the fake timers also advances performance.now()/Date.now(),
+// which the calm/deadline checks read, so they see the same elapsed time
+// as the timers that wake them.
 const pass = (ms: number) => act(async () => { jest.advanceTimersByTime(ms); });
 const withdrawnChats = () => ({ a: withdrawn('a'), b: withdrawn('b') });
 
@@ -165,7 +219,6 @@ const busy = () => ({ a: boxOf('a')?.getAttribute('aria-busy') === 'true', b: bo
 const click = (detail: number) => act(async () => { dom.document.body.dispatchEvent(new dom.MouseEvent('click', { detail, bubbles: true })); });
 
 test('a press with the pointer marks the chat it leaves as busy and touches the accessibility tree only after a long rest', async () => {
-  jest.useFakeTimers();
   await click(1);
   await open('a');
   await column('a');

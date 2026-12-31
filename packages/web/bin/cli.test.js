@@ -1969,6 +1969,26 @@ describe('lifecycle commands with unmanaged explicit ports', () => {
       }
     });
   });
+
+  it('restart does not serve again when the server outlives its stop', async () => {
+    await withTempOpenChamberDataDir(async () => {
+      const server = await startMockOpenChamberServer();
+      const calls = [];
+      try {
+        await expect(commands.restart.call({
+          stop: async () => false,
+          serve: async (options) => {
+            calls.push(['serve', options.port]);
+            return options.port;
+          },
+        }, { explicitPort: true, port: server.port, host: '127.0.0.1', json: true }))
+          .rejects.toThrow(`Could not stop OpenChamber on port ${server.port}.`);
+        expect(calls).toEqual([]);
+      } finally {
+        await server.close();
+      }
+    });
+  });
 });
 
 describe('Windows startup task command builder', () => {

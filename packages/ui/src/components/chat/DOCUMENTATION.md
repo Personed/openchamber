@@ -257,8 +257,8 @@ check. The check takes the copy icon's place and a live region announces it;
 only a failure opens a toast. In the model picker the wrapper of
 `CopyModelIdButton` hides together with its button, because an empty slot would
 keep a gap in the row. In `FormFieldControl` and the workflow question the whole
-row is the button, so its checkbox or radio is `inert`: it takes no focus or
-click of its own.
+row is the button, so its checkbox or radio renders as a presentational mark:
+it takes no focus or click of its own and never nests a button inside the row.
 
 `PermissionActions` and `WebSearchConsent` get the answer that is on its way,
 not only a busy flag, so the button that gave it shows the progress.

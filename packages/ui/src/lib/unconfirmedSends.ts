@@ -220,9 +220,10 @@ const removeOrphanChatDirectory = async (directory: string, server: UnconfirmedS
   }
 };
 
-const cleanUpPreparedChatFolders = async (folders: PreparedChatFolder[], server: UnconfirmedSendServer): Promise<void> => {
+const cleanUpPreparedChatFolders = async (folders: PreparedChatFolder[], server: UnconfirmedSendServer): Promise<boolean> => {
+  let settled = true;
   for (const folder of folders) {
-    if (!server.isCurrent()) return;
+    if (!server.isCurrent()) return false;
     if (readRecords().some((record) => record.chatDirectory === folder.directory)) continue;
     if (!folder.seen) {
       writeFolder({ ...folder, pageId, seen: true });
@@ -230,56 +231,80 @@ const cleanUpPreparedChatFolders = async (folders: PreparedChatFolder[], server:
     }
     if (await removeOrphanChatDirectory(folder.directory, server) === 'settled') {
       storage.removeItem(`${PREPARED_CHAT_FOLDER_KEY_PREFIX}${folder.id}`);
+    } else {
+      settled = false;
     }
   }
+  return settled;
 };
 
-const recover = async (runtimeKey: string, composer: UnconfirmedSendComposer, server: UnconfirmedSendServer): Promise<void> => {
+const recover = async (runtimeKey: string, composer: UnconfirmedSendComposer, server: UnconfirmedSendServer): Promise<boolean> => {
   const live = await livePages();
   const isInterrupted = (owner: string, ownerRuntime: string) => ownerRuntime === runtimeKey && owner !== pageId && !live.has(owner);
   const interrupted = readRecords().filter((record) => isInterrupted(record.pageId, record.identity.runtimeKey));
   const folders = readFolders().filter((folder) => isInterrupted(folder.pageId, folder.runtimeKey));
-  await recoverSends(interrupted, composer, server);
+  const sendsSettled = await recoverSends(interrupted, composer, server);
   if (folders.some((folder) => folder.seen)) {
     try {
       await server.ready();
     } catch {
-      return;
+      return false;
     }
   }
-  await cleanUpPreparedChatFolders(folders, server);
+  const foldersSettled = await cleanUpPreparedChatFolders(folders, server);
+  return sendsSettled && foldersSettled;
 };
 
-const recoverSends = async (interrupted: UnconfirmedSend[], composer: UnconfirmedSendComposer, server: UnconfirmedSendServer): Promise<void> => {
-  if (interrupted.length === 0) return;
+const recoverSends = async (interrupted: UnconfirmedSend[], composer: UnconfirmedSendComposer, server: UnconfirmedSendServer): Promise<boolean> => {
+  if (interrupted.length === 0) return true;
   if (interrupted.some(needsServer)) {
     try {
       await server.ready();
     } catch {
-      return;
+      return false;
     }
   }
+  let settled = true;
   for (const record of interrupted) {
     const outcome: Outcome = needsServer(record)
       ? await decide(record, server).catch(() => ({ kind: 'unknown' as const }))
       : { kind: 'restore', target: record.identity };
-    if (!server.isCurrent()) return;
-    if (outcome.kind === 'unknown') continue;
+    if (!server.isCurrent()) return false;
+    if (outcome.kind === 'unknown') {
+      settled = false;
+      continue;
+    }
     if (outcome.kind === 'restore') restoreRecord(record, outcome.target, composer);
     if (!outcome.orphanChatDirectory) removeAfterRestoredDraft(record.id);
     else if (!record.orphanSeen) keepForFolderCleanup(record);
     else if (await removeOrphanChatDirectory(outcome.orphanChatDirectory, server) === 'settled') removeAfterRestoredDraft(record.id);
+    else settled = false;
   }
+  return settled;
 };
+
+const recoveringRuntimes = new Map<string, Promise<boolean>>();
 
 export const recoverUnconfirmedSends = async (
   runtimeKey: string,
   composer: UnconfirmedSendComposer,
   server: UnconfirmedSendServer,
-): Promise<void> => {
-  if (recoveredRuntimes.has(runtimeKey)) return;
-  recoveredRuntimes.add(runtimeKey);
-  const locks = webLocks();
-  if (!locks) return recover(runtimeKey, composer, server);
-  await locks.request(RECOVERY_LOCK, () => recover(runtimeKey, composer, server));
+): Promise<boolean> => {
+  if (recoveredRuntimes.has(runtimeKey)) return true;
+  const inFlight = recoveringRuntimes.get(runtimeKey);
+  if (inFlight) return inFlight;
+  const attempt = (async (): Promise<boolean> => {
+    const locks = webLocks();
+    const settled = locks
+      ? await locks.request(RECOVERY_LOCK, () => recover(runtimeKey, composer, server))
+      : await recover(runtimeKey, composer, server);
+    if (settled) recoveredRuntimes.add(runtimeKey);
+    return settled;
+  })();
+  recoveringRuntimes.set(runtimeKey, attempt);
+  try {
+    return await attempt;
+  } finally {
+    recoveringRuntimes.delete(runtimeKey);
+  }
 };

@@ -55,12 +55,19 @@ const store = (...records: UnconfirmedSend[]) => {
 };
 const stored = (): UnconfirmedSend[] => keys().map((key) => JSON.parse(storage.getItem(key) ?? 'null'));
 
-const fakeServer = (state: { sessions?: Record<string, string>; messages?: string[]; failing?: boolean; current?: () => boolean; usedDirectories?: string[]; usageUnknown?: boolean } = {}) => {
+const fakeServer = (state: { sessions?: Record<string, string>; messages?: string[]; failing?: boolean; readyFailures?: number; current?: () => boolean; usedDirectories?: string[]; usageUnknown?: boolean } = {}) => {
   const calls: string[] = [];
   const deleted: string[] = [];
+  let readyFailures = state.readyFailures ?? 0;
   const server: UnconfirmedSendServer = {
     isCurrent: state.current ?? (() => true),
-    ready: async () => { calls.push('ready'); },
+    ready: async () => {
+      calls.push('ready');
+      if (readyFailures > 0) {
+        readyFailures -= 1;
+        throw new Error('server is away');
+      }
+    },
     sessionDirectory: async (sessionId) => {
       calls.push(`session ${sessionId}`);
       if (state.failing) throw new Error('offline');
@@ -83,12 +90,12 @@ const fakeServer = (state: { sessions?: Record<string, string>; messages?: strin
 const recoverInto = async (runtimeKey: string, server: UnconfirmedSendServer, shown: ChatDraftIdentity | null = null) => {
   const restored: Array<{ target: ChatDraftIdentity; text: string; mentions: string[] }> = [];
   const discarded: string[] = [];
-  await recoverUnconfirmedSends(runtimeKey, {
+  const settled = await recoverUnconfirmedSends(runtimeKey, {
     shown: () => shown,
     restore: (target, text, mentions) => restored.push({ target, text, mentions: [...mentions] }),
     discardDraft: (workDraftId) => discarded.push(workDraftId),
   }, server);
-  return Object.assign(restored, { discarded });
+  return Object.assign(restored, { discarded, settled });
 };
 
 describe('unconfirmedSends', () => {
@@ -132,6 +139,39 @@ describe('unconfirmedSends', () => {
 
     expect([...await recoverInto(runtime, server)]).toEqual([]);
     expect(stored()).toEqual([pending]);
+  });
+
+  test('a first send asked about while the server is away comes back on the retry after it returns, without a reload', async () => {
+    const runtime = nextRuntime();
+    const draft = { runtimeKey: runtime, directory: '/repo', sessionId: 'draft:old' };
+    store(record(runtime, { identity: draft, sessionId: 'ses_minted' }));
+    const shown = { runtimeKey: runtime, directory: '/repo', sessionId: 'draft:new' };
+    const { server } = fakeServer({ readyFailures: 1 });
+
+    const first = await recoverInto(runtime, server, shown);
+    expect([...first]).toEqual([]);
+    expect(first.settled).toBe(false);
+    expect(stored()).toHaveLength(1);
+
+    const second = await recoverInto(runtime, server, shown);
+    expect(second.settled).toBe(true);
+    expect(second.map((entry) => [entry.target, entry.text])).toEqual([[shown, 'the prompt']]);
+    expect(stored()).toEqual([]);
+  });
+
+  test('a session read that fails while the server warms up is asked again on the retry', async () => {
+    const runtime = nextRuntime();
+    store(record(runtime, { identity: { runtimeKey: runtime, directory: '/repo', sessionId: null }, sessionId: 'ses_minted' }));
+    const failing = fakeServer({ failing: true });
+
+    const first = await recoverInto(runtime, failing.server);
+    expect([...first]).toEqual([]);
+    expect(first.settled).toBe(false);
+
+    const second = await recoverInto(runtime, fakeServer().server);
+    expect(second.settled).toBe(true);
+    expect(second.map((entry) => entry.text)).toEqual(['the prompt']);
+    expect(stored()).toEqual([]);
   });
 
   test('an answer that arrives after a runtime switch restores and removes nothing', async () => {

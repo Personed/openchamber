@@ -365,8 +365,12 @@ its row does not list the text a second time. A request that never left comes ba
 without asking anything; one that left comes back only when the server answers
 that it has no message with that id, and a command or shell line that left
 (no client-side id) is dropped. A server that cannot answer keeps the record
-for the next start, and so does a runtime switch while the server is asked:
-the answer came from another server. Files stay in memory, so only their
+and the page asks again when the connection returns — a page that loaded while the server
+was away gets no second mount when the server returns, so waiting for the
+next start would lose the prompt for that page's whole life; the record
+still survives for the next start if the page dies first. A runtime switch
+while the server is asked also keeps it: the answer came from another
+server. Files stay in memory, so only their
 names come back, as the dashed chips a reloaded draft draws.
 
 A new Chat's first send also leaves its prepared chat folder behind when the

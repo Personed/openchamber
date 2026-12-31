@@ -106,8 +106,10 @@ describe('question options', () => {
         await act(() => row('API')?.click());
         expect(answer()).toBe('none');
         expect(row('API')?.getAttribute('aria-pressed')).toBe('false');
-        // The radio mark is a toggle too: pressing it twice picks and clears.
-        const mark = row('Links')?.querySelector<HTMLElement>('button[aria-pressed]');
+        // The radio mark is presentational inside the row button; pressing it
+        // bubbles to the row and toggles the choice.
+        const mark = row('Links')?.querySelector<HTMLElement>('[data-choice-mark]');
+        expect(row('Links')?.querySelector('button')).toBeNull();
         await act(() => mark?.click());
         expect(answer()).toBe('"links"');
         await act(() => mark?.click());

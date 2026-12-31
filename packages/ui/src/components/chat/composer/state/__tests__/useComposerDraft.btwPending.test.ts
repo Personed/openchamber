@@ -180,3 +180,21 @@ describe('/btw fork still being created', () => {
         }
     });
 });
+
+describe('a project draft reopened under a new id', () => {
+    test('a folder-key restore lands in the open draft editor, not only in storage', () => {
+        const workDraft: ChatDraftIdentity = { runtimeKey: 'runtime-a', directory: '/repo', sessionId: 'draft:new' };
+        const folder: ChatDraftIdentity = { runtimeKey: 'runtime-a', directory: '/repo', sessionId: null };
+        const composer = renderComposer('');
+        try {
+            composer.render(workDraft);
+            expect(composer.result.text).toBe('');
+            act(() => { composer.result.controls()?.restoreDraft(folder, 'first prompt of a project draft', new Set()); });
+            expect(composer.result.text).toBe('first prompt of a project draft');
+            expect(readChatDraft(workDraft).text).toBe('first prompt of a project draft');
+            expect(readChatDraft(folder).text).toBe('');
+        } finally {
+            composer.teardown();
+        }
+    });
+});
