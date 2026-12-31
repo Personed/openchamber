@@ -1860,6 +1860,9 @@ describe('dispatch results runtime', () => {
         end({ ...waitingOnVerify, waitingOn: [build] }, 'Started it');
         await reaches('ses_parent', 1);
         open();
+        // Let a tick that started before the turn opened finish on the old
+        // clock, so it cannot act on its stale snapshot after the jump.
+        await settle();
         openCode.state.jobs = [];
         pass(60 * MINUTE);
         await settle();
@@ -1875,6 +1878,7 @@ describe('dispatch results runtime', () => {
         end(waitingOnVerify, 'Started it');
         await reaches('ses_parent', 1);
         open();
+        await settle();
         openCode.state.jobs = [];
         pass(60 * MINUTE);
         await settle();

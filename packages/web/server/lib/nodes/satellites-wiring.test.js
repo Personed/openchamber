@@ -160,8 +160,11 @@ it.runIf(process.platform === 'linux')('cancels a stuck Git clone and its creden
     expect(result).toMatchObject({ code: 'command_aborted' });
   }
   const pid = await fs.readFile(log, 'utf8');
-  const state = await fs.readFile(`/proc/${pid}/stat`, 'utf8').catch(() => null);
-  expect(state === null || state.includes(') Z ')).toBe(true);
+  // The abort resolves before the credential transport's child is reaped.
+  await vi.waitFor(async () => {
+    const state = await fs.readFile(`/proc/${pid}/stat`, 'utf8').catch(() => null);
+    expect(state === null || state.includes(') Z ')).toBe(true);
+  });
   expect(await fs.readdir(folder)).toEqual(['pid', 'transport']);
 });
 
