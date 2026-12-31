@@ -28,6 +28,24 @@ export const toModelThinkingLevel = (variant: string | undefined): ModelThinking
   }
 };
 
+export const sessionThinkingLevel = (
+  variant: string | undefined,
+): 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' => {
+  switch (variant) {
+    case 'off':
+    case 'minimal':
+    case 'low':
+    case 'medium':
+    case 'high':
+    case 'xhigh':
+      return variant;
+    case 'max':
+      return 'xhigh';
+    default:
+      return 'medium';
+  }
+};
+
 export const isChatModel = (model: AnyModel): model is Model<Api> =>
   model.type !== 'image' && model.type !== 'classifier';
 

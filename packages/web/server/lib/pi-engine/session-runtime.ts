@@ -16,6 +16,7 @@ import type { JsonObject } from '../shared/json-values.js';
 import { asNonEmptyString, isRecord } from '../shared/object-guards.js';
 import { nextEngineId, projectIdForDirectory, toJsonObject, toWireSessionCreatedEvent, ZERO_TOKENS, type PermissionRule, type SessionRecord, type SessionWireModelRef } from './contracts.js';
 import { assistantMetaData, piUsageToTokens, type PiEventHub } from './events.js';
+import { sessionThinkingLevel } from './model-helpers.js';
 import type { PiModelsAndAuthRuntime } from './models-and-auth.js';
 import type { PiPermissionsAndForms } from './permissions-and-forms.js';
 import { PiBlobStore, projectEntriesToWireMessages } from './session-projection.js';
@@ -72,24 +73,6 @@ export interface SessionRuntimeDependencies {
   abortTimeoutMs?: number | undefined;
   onTurnFailed?: ((input: { sessionID: string; directory: string; providerID: string; modelID: string; errorMessage: string }) => Promise<SessionWireModelRef | null>) | undefined;
 }
-
-const normalizeThinkingVariant = (
-  variant: string | undefined,
-): 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' => {
-  switch (variant) {
-    case 'off':
-    case 'minimal':
-    case 'low':
-    case 'medium':
-    case 'high':
-    case 'xhigh':
-      return variant;
-    case 'max':
-      return 'xhigh';
-    default:
-      return 'medium';
-  }
-};
 
 export class PiSessionRuntime {
   readonly deps: SessionRuntimeDependencies;
@@ -253,7 +236,7 @@ export class PiSessionRuntime {
       cwd: record.directory,
       agentDir: this.deps.agentDir,
       modelRuntime: this.deps.models.modelRuntime,
-      thinkingLevel: normalizeThinkingVariant(record.model?.variant),
+      thinkingLevel: sessionThinkingLevel(record.model?.variant),
       resourceLoader: loader,
       sessionManager,
       settingsManager,
@@ -452,7 +435,7 @@ export class PiSessionRuntime {
     if (live) {
       const piModel = this.deps.models.resolvePiModel(modelRef.providerID, modelRef.id);
       if (piModel) await live.session.setModel(piModel);
-      live.session.setThinkingLevel(normalizeThinkingVariant(modelRef.variant));
+      live.session.setThinkingLevel(sessionThinkingLevel(modelRef.variant));
     }
 
     const modelPayload: JsonObject = { providerID: modelRef.providerID, id: modelRef.id };

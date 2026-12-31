@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   createBashToolDefinition,
   createEditToolDefinition,
@@ -5,6 +7,7 @@ import {
   createGrepToolDefinition,
   type CreateAgentSessionOptions,
 } from '@earendil-works/pi-coding-agent';
+import { createRipgrepResolver } from '../fs/ripgrep.js';
 import type { JsonObject } from '../shared/json-values.js';
 import { isBoolean, isRecord, isString } from '../shared/object-guards.js';
 import { createPatchToolDefinition } from './patch-tool.js';
@@ -127,6 +130,18 @@ const buildCompatShellTool = (
   },
 });
 
+const ripgrepResolver = createRipgrepResolver({ fs, path });
+
+const ensureRipgrepOnPath = async (): Promise<void> => {
+  const binary = await ripgrepResolver.resolveRipgrepBinary();
+  if (!binary) return;
+  const directory = path.dirname(binary);
+  const entries = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
+  if (!entries.includes(directory)) {
+    process.env.PATH = [directory, ...entries].join(path.delimiter);
+  }
+};
+
 const buildCompatGrepTool = (cwd: string): CustomToolEntry => {
   const baseGrep = createGrepToolDefinition(cwd);
   return {
@@ -135,6 +150,7 @@ const buildCompatGrepTool = (cwd: string): CustomToolEntry => {
     description: baseGrep.description,
     parameters: baseGrep.parameters,
     execute: async (toolCallId, params, signal, onUpdate, ctx) => {
+      await ensureRipgrepOnPath();
       /* SAFETY: params is validated by Pi's tool runner against baseGrep.parameters before execute is called. */
       const result = await baseGrep.execute(toolCallId, params as never, signal, onUpdate, ctx);
       const text = result.content

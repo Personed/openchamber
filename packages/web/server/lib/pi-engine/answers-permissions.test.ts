@@ -218,6 +218,45 @@ describe('compat tools', () => {
     expect(isRecord(result?.details) ? result.details.matches : undefined).toBe(2);
   });
 
+  test('grep searches with the shipped ripgrep when no rg is on PATH and downloads are off', async () => {
+    const directory = makeTempDir();
+    fs.mkdirSync(path.join(directory, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(directory, 'src', 'retry.ts'), 'export const withRetry = 1;\n');
+    const grep = createPiCompatTools(directory).find((tool) => tool.name === 'grep');
+    expect(grep).toBeDefined();
+
+    // A CI runner with no system ripgrep: PATH and Pi's own bin directory
+    // hold no rg, and offline mode forbids Pi's GitHub download fallback.
+    const saved = {
+      PATH: process.env.PATH,
+      PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
+      PI_OFFLINE: process.env.PI_OFFLINE,
+    };
+    process.env.PATH = makeTempDir();
+    process.env.PI_CODING_AGENT_DIR = makeTempDir();
+    process.env.PI_OFFLINE = '1';
+    try {
+      /* SAFETY: the stub context is unused by the grep tool. */
+      const result = await grep?.execute(
+        'call_grep_offline',
+        { pattern: 'withRetry', path: 'src' },
+        undefined,
+        undefined,
+        Object.create(null),
+      );
+      const text = (result?.content ?? [])
+        .map((part) => (part.type === 'text' ? part.text : ''))
+        .join('\n');
+      expect(text.startsWith('Found 1 match\n')).toBe(true);
+      expect(text).toContain('retry.ts:1:');
+    } finally {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  });
+
   test('a failed edit names oldString and the path as given', async () => {
     const directory = makeTempDir();
     fs.mkdirSync(path.join(directory, 'src', 'api'), { recursive: true });
