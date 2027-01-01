@@ -168,7 +168,9 @@ test('comparison reads preserve scope, report failures, retry, and stop while hi
     expect((await current().fetchDiff('pr.ts')).diff).toContain('+updated');
 
     await act(async () => { retry = current().refresh(); });
-    await finish(11, Response.json({ error: 'GitHub unavailable' }, { status: 503 }));
+    // A non-transient failure: runtimeFetch retries a 503 through a restart window,
+    // which would leave the retry reads pending in this fixture.
+    await finish(11, Response.json({ error: 'GitHub unavailable' }, { status: 500 }));
     await retry;
     expect(current().files).toBeNull();
     expect(current().error).toBe('GitHub unavailable');

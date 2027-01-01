@@ -79,7 +79,9 @@ beforeEach(async () => {
       if (holdManual && staleManualWrite) markManualFinished();
       return Response.json(updated);
     }
-    return new Response(null, { status: 503 });
+    // A non-transient failure for every other route: runtimeFetch retries a
+    // 503 GET through a restart window, which fake timers never advance.
+    return new Response(null, { status: 500 });
   };
   jest.useFakeTimers();
 });
@@ -149,7 +151,7 @@ describe('icon discovery for an added project', () => {
     useProjectsStore.setState({ projects: [first] });
     globalThis.fetch = async (input) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
-      if (!url.pathname.endsWith('/icon/discover')) return new Response(null, { status: 503 });
+      if (!url.pathname.endsWith('/icon/discover')) return new Response(null, { status: 500 });
       switchRuntimeEndpoint({ apiBaseUrl: 'https://other-server.test', runtimeKey: `${root}-other` });
       // The other server lists the same folder, so only the switch can tell them apart.
       useProjectsStore.setState({ projects: [first] });
@@ -162,7 +164,7 @@ describe('icon discovery for an added project', () => {
   test('does not start when saving the project failed', async () => {
     let asked = false;
     useProjectsStore.setState({ discoverProjectIcon: async () => { asked = true; return { ok: true }; } });
-    globalThis.fetch = async () => new Response(null, { status: 503 });
+    globalThis.fetch = async () => new Response(null, { status: 500 });
     await useProjectsStore.getState().addProject(manual);
     const flushed = updateDesktopSettings({ lightThemeId: root });
     jest.advanceTimersByTime(200);
@@ -254,7 +256,7 @@ describe('stale client project registry writes', () => {
       if (url.pathname === '/api/config/settings' && init?.method === 'GET') {
         return Response.json(await realRuntime.persistSettings({}));
       }
-      return new Response(null, { status: 503 });
+      return new Response(null, { status: 500 });
     };
 
     try {

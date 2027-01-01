@@ -65,7 +65,8 @@ describe('permission store VS Code snapshot', () => {
 
   test('preserves previous state when hydration fails', async () => {
     usePermissionStore.setState({ modes: { root: 'auto' }, loaded: true });
-    fetchImpl = async () => json({}, 503);
+    // A non-transient failure: runtimeFetch retries a 503 through a restart window.
+    fetchImpl = async () => json({}, 500);
     await expect(usePermissionStore.getState().hydrate()).rejects.toThrow();
     expect(usePermissionStore.getState().modes).toEqual({ root: 'auto' });
   });
