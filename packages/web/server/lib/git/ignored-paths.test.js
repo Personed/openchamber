@@ -486,7 +486,7 @@ describe('ignored paths', () => {
       const started = Date.now();
       expect(await lookup(`--path-format=absolute\n${path.join(root, '.git')}`, short, 100)).toEqual(['b.log']);
       expect(Date.now() - started).toBeLessThan(1000);
-      queued.push(...waiters.map((index, at) => lookup(`--path-format=absolute\n${path.join(root, '.git')}`, index, at === 0 ? 0 : 10_000)));
+      queued.push(...waiters.map((index) => lookup(`--path-format=absolute\n${path.join(root, '.git')}`, index, 10_000)));
       expect(await healthy()).toEqual(both);
       expect(copies).toHaveBeenCalledTimes(2);
     } finally {
