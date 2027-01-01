@@ -135,7 +135,8 @@ test('turning the gate on checks the new server without remounting the applicati
 });
 
 test('an unavailable endpoint leaves connection recovery in charge until it reports a new connection', async () => {
-  respond = async () => new Response(null, { status: 503 });
+  // A non-transient failure: runtimeFetch retries a 503 through a restart window.
+  respond = async () => new Response(null, { status: 500 });
   await render(subscribeToConnection);
   expect(mounts).toBe(1);
   expect(host.textContent).not.toContain('OpenCode v2 required');
@@ -229,7 +230,8 @@ test('checking again refreshes v1 without an error, restart, reload, or applicat
 
 test('failed or unavailable checks preserve known v1; a successful v1 check clears the error', async () => {
   await render();
-  for (const response of [new Response(null, { status: 503 }), Response.json({ state: 'unavailable', version: null, installation: 'managed', canInstall: false })]) {
+  // A non-transient failure: runtimeFetch retries a 503 through a restart window.
+  for (const response of [new Response(null, { status: 500 }), Response.json({ state: 'unavailable', version: null, installation: 'managed', canInstall: false })]) {
     respond = async () => response;
     await checkAgain();
     expect(host.querySelector('[role="alert"]')).not.toBeNull();

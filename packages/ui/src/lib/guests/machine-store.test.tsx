@@ -135,7 +135,8 @@ test('a machine shows its extensions on its own sessions, and one it may have pa
   await emit(NODE);
   expect(shown).toEqual([`plugin:node:${NODE}:notes notes · Shop`]);
 
-  status = 502;
+  // A non-transient failure: runtimeFetch retries a 502 through a restart window.
+  status = 500;
   await emit(NODE);
   expect(shown).toEqual([]);
   status = 200;
@@ -185,7 +186,8 @@ test('a chat reads links, tool cards and logos from the extensions of its own co
   expect(openAttachment('https://tasks.test/job/JOB-2', '/Users/me/app')).toBe('browser');
   expect(openAttachment('https://tasks.test/job/JOB-2', folder)).toBe('guest-panel');
 
-  status = 502;
+  // A non-transient failure: runtimeFetch retries a 502 through a restart window.
+  status = 500;
   await act(async () => EventSourceFixture.instances.at(-1)?.emit('openchamber:node-guests-changed', { nodeId: NODE }));
   await until(() => machineGuestOfMode(pluginModeFromId(machine)) === null);
   expect(machineGuestOfMode(pluginModeFromId(machine))).toBeNull();
@@ -235,7 +237,8 @@ test('a Lead uses the catalog and PNG proxy of its own machine', async () => {
   expect(files).not.toContain(JSON.stringify({ path: 'art/here.png' }));
 
   const change = () => act(async () => EventSourceFixture.instances.at(-1)?.emit('openchamber:node-guests-changed', { nodeId: NODE }));
-  status = 502;
+  // A non-transient failure: runtimeFetch retries a 502 through a restart window.
+  status = 500;
   await change();
   expect(names.get(directory)).toEqual(['OpenChamber', 'there']);
   expect(names.get('/local')).toEqual(['OpenChamber', 'here']);

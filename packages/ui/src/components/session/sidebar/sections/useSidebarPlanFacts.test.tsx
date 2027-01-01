@@ -144,7 +144,8 @@ test('Not Plan uses the owning machine’s complete project snapshot', async () 
       ...context, machinePlans: new Map(snapshot ? [[remote.id, snapshot]] : []),
     }), 3);
   const fetchSpy = spyOn(globalThis, 'fetch')
-    .mockResolvedValueOnce(Response.json({ plans: [] }, { status: 503 }))
+    // A non-transient failure: runtimeFetch retries a 503 through a restart window.
+    .mockResolvedValueOnce(Response.json({ plans: [] }, { status: 500 }))
     .mockResolvedValueOnce(Response.json({ plans: [], sharedPlansError: 'unavailable' }))
     .mockResolvedValueOnce(Response.json({ plans: [linkedPlan], sharedPlansError: null }))
     .mockResolvedValueOnce(Response.json({ plans: [] }));

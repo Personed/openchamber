@@ -168,9 +168,16 @@ describe('openSessionFromRoute', () => {
     let resolver: ReturnType<typeof getRuntimeUrlResolver>;
     let reads: Array<(response: Response) => void>;
     let restoreFetch: () => void;
+    let restoreTimers: () => void;
+    let realTimer: typeof setTimeout;
 
     const answer = async (read: number, response: Response) => {
-      for (let turn = 0; turn < 50 && !reads[read]; turn += 1) await settle();
+      // Yield to the timer queue too: a retry read is scheduled by timer,
+      // and 50 immediates can spin past before even a 0ms timer fires.
+      for (let turn = 0; turn < 50 && !reads[read]; turn += 1) {
+        await settle();
+        await new Promise<void>((resolve) => realTimer(resolve, 1));
+      }
       const respond = reads[read];
       if (!respond) throw new Error(`The session was not read ${read + 1} times`);
       respond(response);
@@ -180,6 +187,13 @@ describe('openSessionFromRoute', () => {
 
     beforeEach(() => {
       reads = [];
+      // runtimeFetch rides out a restart window (750ms + 1.5s + 3s) inside
+      // each read before the 503 reaches the startup gate; run it instantly.
+      const realSetTimeout = globalThis.setTimeout;
+      realTimer = realSetTimeout;
+      Object.defineProperty(globalThis, 'setTimeout', { value: (handler: () => void, delay?: number, ...args: unknown[]) =>
+        realSetTimeout(handler, delay === 750 || delay === 1500 || delay === 3000 ? 0 : delay, ...args) });
+      restoreTimers = () => { globalThis.setTimeout = realSetTimeout; };
       resolver = getRuntimeUrlResolver();
       const fetch = spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
         const request = new Request(input, init);
@@ -194,6 +208,7 @@ describe('openSessionFromRoute', () => {
     });
 
     afterEach(() => {
+      restoreTimers();
       clearLastActiveSession(getRuntimeKey());
       useConfigStore.setState({ isConnected: connection.isConnected, hasEverConnected: connection.hasEverConnected });
       restoreFetch();
@@ -204,13 +219,17 @@ describe('openSessionFromRoute', () => {
     test('a link refused while OpenCode starts opens once OpenCode connects', async () => {
       useConfigStore.setState({ isConnected: false, hasEverConnected: false });
       await openSessionLink(LINKED_ID, null);
-      await answer(0, Response.json({ error: 'OpenCode is restarting', restarting: true }, { status: 503 }));
+      // The read itself retries through the restart window (first attempt
+      // plus three retries); only then does the link wait for the connection.
+      for (let read = 0; read < 4; read += 1) {
+        await answer(read, Response.json({ error: 'OpenCode is restarting', restarting: true }, { status: 503 }));
+      }
       await settle();
-      expect(reads).toHaveLength(1);
+      expect(reads).toHaveLength(4);
 
       useConfigStore.setState({ isConnected: true, hasEverConnected: true });
       await settle();
-      await answer(1, found());
+      await answer(4, found());
       await settle();
       expect(useSessionUIStore.getState().currentSessionId).toBe(LINKED_ID);
       expect(useSessionUIStore.getState().currentSessionDirectory).toBe(PROJECT_DIR);
@@ -219,12 +238,14 @@ describe('openSessionFromRoute', () => {
     test('a session selected while OpenCode starts wins over the link that waits', async () => {
       useConfigStore.setState({ isConnected: false, hasEverConnected: false });
       await openSessionLink(LINKED_ID, null);
-      await answer(0, new Response(null, { status: 503 }));
+      for (let read = 0; read < 4; read += 1) {
+        await answer(read, new Response(null, { status: 503 }));
+      }
       await settle();
       useSessionUIStore.getState().setCurrentSession(LAST_ID, OTHER_DIR);
       useConfigStore.setState({ isConnected: true, hasEverConnected: true });
       await settle();
-      await answer(1, found());
+      await answer(4, found());
       await settle();
       expect(useSessionUIStore.getState().currentSessionId).toBe(LAST_ID);
     });
@@ -326,8 +347,15 @@ describe('openSessionFromRoute', () => {
       hasLoaded: false,
       status: 'ready',
     });
-
-    await openSession(BTW_FORK_ID);
+    // Opening waits for the global list load; keep it offline and failing
+    // fast (500 is not transient, so runtimeFetch does not retry it through
+    // a restart window the way it now retries a network reset).
+    const fetch = spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 500 }));
+    try {
+      await openSession(BTW_FORK_ID);
+    } finally {
+      fetch.mockRestore();
+    }
 
     expect(useSessionUIStore.getState().currentSessionId).toBe(BTW_PARENT_ID);
     expect(useSessionUIStore.getState().currentSessionDirectory).toBe(PROJECT_DIR);

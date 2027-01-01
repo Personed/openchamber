@@ -46,8 +46,17 @@ const initialMcpConfig = useMcpConfigStore.getState();
 const initialMcp = useMcpStore.getState();
 const initialPlugins = usePluginsStore.getState();
 const initialSkills = useSkillsStore.getState();
+const originalFetch = globalThis.fetch;
+// The MCP store normalizes an empty directory to the global key, so seed
+// statuses under the same key it reads them back from.
+const statusDirectoryKey = (): string => useDirectoryStore.getState().currentDirectory || '__global__';
 
 beforeEach(() => {
+  // Keep the suite offline: the guest catalog and any unspied OAuth list read
+  // would otherwise hit the real network, and a network reset is retried by
+  // runtimeFetch through a restart window (750ms + 1.5s + 3s), leaking the
+  // retry tail into later tests. 500 is not transient, so it fails at once.
+  Object.defineProperty(globalThis, 'fetch', { value: async () => new Response(null, { status: 500 }) });
   const host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
@@ -74,6 +83,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  globalThis.fetch = originalFetch;
   await act(async () => root.unmount());
   useUIStore.setState(initialUI);
   useMcpConfigStore.setState(initialMcpConfig);
@@ -189,7 +199,7 @@ test('a needs-auth server shows the sign-in state on its detail page', async () 
     }],
   });
   useMcpStore.setState({
-    byDirectory: { [useDirectoryStore.getState().currentDirectory ?? '__global__']: { linear: { name: 'linear', status: { status: 'needs_auth', error: 'Authorization required' } } } },
+    byDirectory: { [statusDirectoryKey()]: { linear: { name: 'linear', status: { status: 'needs_auth', error: 'Authorization required' } } } },
   });
   await act(async () => root.render(<I18nProvider><IntegrationsCatalogView /></I18nProvider>));
   const pillBefore = browser.document.body.textContent?.includes('Sign-in required');
@@ -216,7 +226,7 @@ test('a failed OAuth server offers a fresh sign-in on its detail page', async ()
       mcpServers: [{ name: 'linear', type: 'remote', url: 'https://mcp.linear.app/mcp', scope: 'user' }],
     });
     useMcpStore.setState({
-      byDirectory: { [useDirectoryStore.getState().currentDirectory ?? '__global__']: { linear: { name: 'linear', status: { status: 'failed', error: 'Token refresh was rejected (access_denied)' } } } },
+      byDirectory: { [statusDirectoryKey()]: { linear: { name: 'linear', status: { status: 'failed', error: 'Token refresh was rejected (access_denied)' } } } },
     });
     await act(async () => root.render(<I18nProvider><IntegrationsCatalogView /></I18nProvider>));
     const linearCard = findClickable([...browser.document.body.querySelectorAll('[role="button"], button')], 'Linear');
@@ -249,7 +259,7 @@ test('a connected OAuth server offers Authorize on its detail page', async () =>
       mcpServers: [{ name: 'linear', type: 'remote', url: 'https://mcp.linear.app/mcp', scope: 'user' }],
     });
     useMcpStore.setState({
-      byDirectory: { [useDirectoryStore.getState().currentDirectory ?? '__global__']: { linear: { name: 'linear', status: { status: 'connected' } } } },
+      byDirectory: { [statusDirectoryKey()]: { linear: { name: 'linear', status: { status: 'connected' } } } },
     });
     await act(async () => root.render(<I18nProvider><IntegrationsCatalogView /></I18nProvider>));
     const linearCard = findClickable([...browser.document.body.querySelectorAll('[role="button"], button')], 'Linear');
@@ -284,7 +294,7 @@ test('a started sign-in survives the server reconnecting as pending', async () =
   const statuses = clients.map((client) => spyOn(client.integration.oauth, 'status')
     .mockImplementation(async () => ({ location: { directory: '/repo' }, data: { status: 'pending', time } })));
   const cancels = clients.map((client) => spyOn(client.integration.oauth, 'cancel').mockImplementation(async () => {}));
-  const statusKey = useDirectoryStore.getState().currentDirectory ?? '__global__';
+  const statusKey = statusDirectoryKey();
   try {
     useMcpConfigStore.setState({
       mcpServers: [{ name: 'linear', type: 'remote', url: 'https://mcp.linear.app/mcp', scope: 'user' }],

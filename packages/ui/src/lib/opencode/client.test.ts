@@ -1715,7 +1715,7 @@ describe("messages and config", () => {
 
       const catalog = await opencodeClient.getProvidersForConfig("/repo/app")
       expect(catalog.models[0]?.variants.map((variant: { id: string }) => variant.id) ?? []).toEqual([])
-      expect(catalog.models[0]).toEqual({ ...model, variants: [] })
+      expect(catalog.models[0]).toEqual({ ...model, name: model.id, variants: [] })
     })
   }
 
@@ -1732,7 +1732,7 @@ describe("messages and config", () => {
 
     const catalog = await opencodeClient.getProvidersForConfig("/repo/app")
     expect(catalog.models[0]?.variants.map((variant: { id: string }) => variant.id)).toEqual(["high", "low"])
-    expect(catalog.models[0]).toEqual(model)
+    expect(catalog.models[0]).toEqual({ ...model, name: model.id })
   })
 
   test("loads an available model catalog with variants from a runtime without location plugins", async () => {
@@ -1754,7 +1754,7 @@ describe("messages and config", () => {
 
     expect(await opencodeClient.getProvidersForConfig(location.directory)).toEqual({
       providers: [provider],
-      models: [model],
+      models: [{ ...model, name: model.id }],
       default: { id: "claude", providerID: "anthropic" },
     })
   }, 8_000)
@@ -1784,7 +1784,7 @@ describe("messages and config", () => {
 
     expect(await opencodeClient.getProvidersForConfig(location.directory)).toEqual({
       providers: [provider],
-      models: [model],
+      models: [{ ...model, name: model.id }],
       default: { id: "claude", providerID: "anthropic" },
     })
   })
@@ -1808,7 +1808,7 @@ describe("messages and config", () => {
 
     expect(await opencodeClient.getProvidersForConfig(location.directory)).toEqual({
       providers: [provider],
-      models: [model],
+      models: [{ ...model, name: model.id }],
       default: { id: "claude", providerID: "anthropic" },
     })
   }, 8_000)
@@ -1839,7 +1839,7 @@ describe("messages and config", () => {
 
     expect(await opencodeClient.getProvidersForConfig(location.directory)).toEqual({
       providers: [provider],
-      models: [model],
+      models: [{ ...model, name: model.id }],
       default: { id: "claude", providerID: "anthropic" },
     })
   }, 8_000)
@@ -1927,7 +1927,7 @@ describe("messages and config", () => {
 
     expect(await opencodeClient.getProvidersForConfig(location.directory)).toEqual({
       providers: [provider],
-      models: [model],
+      models: [{ ...model, name: model.id }],
       default: { id: "claude", providerID: "anthropic" },
     })
   }, 8_000)

@@ -43,6 +43,27 @@ async function answer(index: number, response: Response) {
   if (!request) throw new Error(`Request ${index} missing`);
   await act(async () => request.resolve(response));
 }
+// runtimeFetch retries a 503 through a restart window (750ms + 1.5s + 3s):
+// the first answer plus three retries before it counts as unavailable.
+// Accelerate those delays and answer every attempt.
+async function answerUnavailableThroughRetry() {
+  const realSetTimeout = globalThis.setTimeout;
+  Object.defineProperty(globalThis, 'setTimeout', { value: (handler: () => void, delay?: number, ...args: unknown[]) =>
+    realSetTimeout(handler, delay === 750 || delay === 1500 || delay === 3000 ? 0 : delay, ...args) });
+  try {
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const index = requests.length - 1;
+      await answer(index, new Response('', { status: 503 }));
+      // Wait on a real timer: a setImmediate loop starves the retry timer.
+      for (let tick = 0; attempt < 3 && requests.length <= index + 1 && tick < 50; tick += 1) {
+        await act(async () => { await new Promise<void>((resolve) => realSetTimeout(resolve, 1)); });
+      }
+      if (attempt < 3 && requests.length <= index + 1) throw new Error('Expected a retry request');
+    }
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+}
 async function startPage() {
   await act(async () => latest.loadMore());
 }
@@ -99,14 +120,16 @@ test('synchronous duplicate pagination calls issue one cursor request', async ()
 for (const status of ['unavailable', 'query-too-short'] as const) {
   test(`a ${status} page unlocks retry and preserves loaded messages`, async () => {
     await startPage();
-    await answer(1, status === 'unavailable' ? new Response('', { status: 503 }) : Response.json({ status: 'query-too-short' }));
+    if (status === 'unavailable') await answerUnavailableThroughRetry();
+    else await answer(1, Response.json({ status: 'query-too-short' }));
     expect(ready().loadingMore).toBe(false);
     expect(ready().pageError).toBe(true);
     expect(ready().next).toBe('cursor-2');
     expect(ready().hits.map((message) => message.id)).toEqual(['first']);
+    const retry = requests.length;
     await startPage();
-    expect(requests).toHaveLength(3);
-    await answer(2, page('recovered'));
+    expect(requests).toHaveLength(retry + 1);
+    await answer(retry, page('recovered'));
     expect(ready().pageError).toBe(false);
   });
 }

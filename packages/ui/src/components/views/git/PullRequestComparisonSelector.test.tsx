@@ -66,7 +66,8 @@ const checkPullRequestSelection = async (mobile: boolean, tablet = false) => {
     expect(url.searchParams.get('accountId')).toBe(CONTEXT.accountId);
     requestCount += 1;
     const page = Number(url.searchParams.get('page') ?? '1');
-    if (page === 2 && failNextPage) return Response.json({ error: 'Next page failed' }, { status: 503 });
+    // A non-transient failure: runtimeFetch retries a 503 through a restart window.
+    if (page === 2 && failNextPage) return Response.json({ error: 'Next page failed' }, { status: 500 });
     if (url.searchParams.get('query') === 'missing') return Response.json({ items: [], page, hasMore: false } satisfies PageResult<ChangeRequest>);
     return Response.json({ items: ['upstream', 'fork'].map((owner, index) => pullRequest(owner, index)), page,
       hasMore: page !== 2 } satisfies PageResult<ChangeRequest>);

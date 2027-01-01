@@ -140,6 +140,34 @@ const setup = async () => {
     await act(async () => { request.reject(error); });
     await drain();
   };
+  // runtimeFetch retries a GET through a restart window (750ms + 1.5s + 3s)
+  // on a 502/503/504 or a network reset: the first answer plus three retries
+  // before the hook sees the outcome. Accelerate those delays and answer
+  // every attempt, starting from the queue's latest pending request.
+  const throughRetryWindow = async (queue: Pending[], answer: (request: Pending) => Promise<void>) => {
+    const realSetTimeout = globalThis.setTimeout;
+    Object.defineProperty(globalThis, 'setTimeout', { value: (handler: () => void, delay?: number, ...args: unknown[]) =>
+      realSetTimeout(handler, delay === 750 || delay === 1500 || delay === 3000 ? 0 : delay, ...args) });
+    try {
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        const index = queue.length - 1;
+        const request = queue[index];
+        if (!request) throw new Error('Expected a pending request');
+        await answer(request);
+        // Wait on a real timer: a setImmediate loop starves the retry timer.
+        for (let tick = 0; attempt < 3 && queue.length <= index + 1 && tick < 50; tick += 1) {
+          await act(async () => { await new Promise<void>((resolve) => realSetTimeout(resolve, 1)); });
+        }
+        if (attempt < 3 && queue.length <= index + 1) throw new Error('Expected a retry request');
+      }
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+    }
+  };
+  const respondThroughRetry = async <TResponse extends SearchResponse>(queue: Pending[], body: TResponse, status: number) =>
+    throughRetryWindow(queue, (request) => respond(request, body, status));
+  const failThroughRetry = async (queue: Pending[], error: TypeError) =>
+    throughRetryWindow(queue, (request) => fail(request, new TypeError(error.message)));
   const setMessageSearch = async (value: boolean) => {
     await act(async () => { useUIStore.setState({ messageSearchEnabled: value }); });
   };
@@ -163,7 +191,7 @@ const setup = async () => {
   };
 
   return {
-    state, render, pendingDelays, fireTimers, loadMore, respond, fail, settle, drain, setMessageSearch, dispose,
+    state, render, pendingDelays, fireTimers, loadMore, respond, fail, respondThroughRetry, failThroughRetry, settle, drain, setMessageSearch, dispose,
     contentRequests, statusRequests,
     setVSCodeRuntime,
     switchRuntimeEndpoint, getRuntimeKey,
@@ -414,17 +442,18 @@ test('duplicate next-page calls send one request, and a failed page can be retri
     await f.drain();
     expect(f.contentRequests).toHaveLength(2);
     expect(f.state().loadingMore).toBe(true);
-    await f.fail(f.contentRequests[1], new TypeError('Network down'));
+    await f.failThroughRetry(f.contentRequests, new TypeError('Network down'));
     expect(f.state().loadingMore).toBe(false);
     expect(ids(f.state().results)).toEqual(['ses_1']);
     expect(f.state().contentStatus).toEqual({ kind: 'ready', indexing: null, lifecycleComplete: true, hasMore: true, pageError: true });
 
+    const retry = f.contentRequests.length;
     await f.loadMore();
-    expect(f.contentRequests).toHaveLength(3);
-    expect(f.contentRequests[2].url.searchParams.get('before')).toBe('cursor-1');
+    expect(f.contentRequests).toHaveLength(retry + 1);
+    expect(f.contentRequests[retry].url.searchParams.get('before')).toBe('cursor-1');
     expect(f.state().contentStatus).toMatchObject({ kind: 'ready', pageError: false });
     expect(f.state().loadingMore).toBe(true);
-    await f.respond(f.contentRequests[2], page([hit('ses_2')]));
+    await f.respond(f.contentRequests[retry], page([hit('ses_2')]));
     expect(ids(f.state().results)).toEqual(['ses_1', 'ses_2']);
     expect(f.state().contentStatus).toEqual({ kind: 'ready', indexing: null, lifecycleComplete: true, hasMore: false, pageError: false });
   } finally {
@@ -446,15 +475,19 @@ for (const response of [
       const results = f.state().results;
       const total = f.state().totalCount;
       await f.loadMore();
-      await f.respond(f.contentRequests[1], response.body, response.status);
+      // A 503 unavailable is retried through the restart window before it
+      // counts as unavailable; the other failures answer at once.
+      if (response.status === 503) await f.respondThroughRetry(f.contentRequests, response.body, response.status);
+      else await f.respond(f.contentRequests[1], response.body, response.status);
       expect(f.state().results).toEqual(results);
       expect(f.state().totalCount).toBe(total);
       expect(f.state().contentStatus).toMatchObject({ kind: 'ready', hasMore: true, pageError: true });
       expect(f.state().loadingMore).toBe(false);
+      const retry = f.contentRequests.length;
       await f.loadMore();
-      expect(f.contentRequests[2].url.searchParams.get('before')).toBe('cursor-failed');
+      expect(f.contentRequests[retry].url.searchParams.get('before')).toBe('cursor-failed');
       expect(f.state().contentStatus).toMatchObject({ kind: 'ready', pageError: false });
-      await f.respond(f.contentRequests[2], page([hit('ses_recovered')]));
+      await f.respond(f.contentRequests[retry], page([hit('ses_recovered')]));
       expect(ids(f.state().results)).toEqual([...ITEM_IDS, 'ses_content', 'ses_recovered']);
       expect(f.state().contentStatus).toMatchObject({ kind: 'ready', hasMore: false, pageError: false });
       expect(f.state().loadingMore).toBe(false);
@@ -614,7 +647,7 @@ test('a 503 whose status says unsupported shows unsupported', async () => {
   try {
     await f.render();
     await f.fireTimers(DEBOUNCE_MS);
-    await f.respond(f.contentRequests[0], { status: 'unavailable' }, 503);
+    await f.respondThroughRetry(f.contentRequests, { status: 'unavailable' }, 503);
     await f.settle(() => f.statusRequests.length === 1);
     await f.respond(f.statusRequests[0], { state: 'unsupported', sizeBytes: 0, index: null });
     expect(f.state().contentStatus.kind).toBe('unsupported');
@@ -628,19 +661,19 @@ test('a 503 whose status says failed shows failed, and a server or network error
   try {
     await f.render();
     await f.fireTimers(DEBOUNCE_MS);
-    await f.respond(f.contentRequests[0], { status: 'unavailable' }, 503);
+    await f.respondThroughRetry(f.contentRequests, { status: 'unavailable' }, 503);
     await f.settle(() => f.statusRequests.length === 1);
     await f.respond(f.statusRequests[0], { state: 'failed', sizeBytes: 0, index: null });
     expect(f.state().contentStatus.kind).toBe('failed');
 
     await f.render({ text: 'alphas' });
     await f.fireTimers(DEBOUNCE_MS);
-    await f.respond(f.contentRequests[1], { error: 'boom' }, 500);
+    await f.respond(f.contentRequests.at(-1), { error: 'boom' }, 500);
     expect(f.state().contentStatus.kind).toBe('error');
 
     await f.render({ text: 'alphast' });
     await f.fireTimers(DEBOUNCE_MS);
-    await f.fail(f.contentRequests[2], new TypeError('Network down'));
+    await f.failThroughRetry(f.contentRequests, new TypeError('Network down'));
     expect(f.state().contentStatus.kind).toBe('error');
   } finally {
     await f.dispose();
@@ -652,9 +685,9 @@ test('a failed status probe reports error', async () => {
   try {
     await f.render();
     await f.fireTimers(DEBOUNCE_MS);
-    await f.respond(f.contentRequests[0], { status: 'unavailable' }, 503);
+    await f.respondThroughRetry(f.contentRequests, { status: 'unavailable' }, 503);
     await f.settle(() => f.statusRequests.length === 1);
-    await f.fail(f.statusRequests[0], new TypeError('Network down'));
+    await f.failThroughRetry(f.statusRequests, new TypeError('Network down'));
     expect(f.state().contentStatus.kind).toBe('error');
   } finally {
     await f.dispose();

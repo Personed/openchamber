@@ -50,11 +50,13 @@ afterEach(() => restoreClock());
 
 // A failed runtime settings API tries HTTP next. Keep that fallback offline in
 // this suite instead of waiting for real DNS/network requests to *.example.
+// 500, not a transient gateway status: runtimeFetch retries 502/503/504 reads
+// through a restart window, and that retry tail would leak into later tests.
 beforeEach(() => {
   Object.defineProperty(globalThis, 'fetch', {
     configurable: true,
     writable: true,
-    value: async () => new Response(null, { status: 503 }),
+    value: async () => new Response(null, { status: 500 }),
   });
 });
 

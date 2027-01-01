@@ -309,7 +309,8 @@ for (const list of [false, true]) {
     let failing = true;
     const host: Host = ({ page, state }) => {
       if (state !== 'closed' || page === 1) return { items: [], page, hasMore: true };
-      if (failing) return Response.json({ error: 'Next page failed' }, { status: 503 });
+      // A non-transient failure: runtimeFetch retries a 503 through a restart window.
+      if (failing) return Response.json({ error: 'Next page failed' }, { status: 500 });
       return { items: pullRequests.slice(2), page, hasMore: false };
     };
     await withPicker(host, async ({ container, click, reads }) => {
