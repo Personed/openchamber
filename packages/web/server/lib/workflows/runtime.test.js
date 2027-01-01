@@ -18,7 +18,11 @@ afterEach(async () => {
   await Promise.all(directories.splice(0).map((directory) => fs.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 })));
 });
 
-const waitFor = async (check, timeoutMs = 5_000) => {
+// The budget matches the suite's 30s test timeout, not the idle-machine
+// duration: a run's saves and polls stretch several-fold when the shard's
+// workers share a loaded machine, and a shorter wait fails tests whose
+// condition was about to land.
+const waitFor = async (check, timeoutMs = 25_000) => {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const value = await check();
@@ -443,7 +447,7 @@ describe('workflow durability checkpoints', () => {
     disk.beforeRename = async (snapshot) => { if (snapshot.state === 'completed') throw new Error('terminal checkpoint failed'); };
     const { runId } = await act('workflow.run', { script: script("return agent('work')") });
     await runtime.approve({ runId });
-    await waitFor(() => warn.mock.calls.some((call) => call.join(' ').includes('completion report withheld')), 1_000);
+    await waitFor(() => warn.mock.calls.some((call) => call.join(' ').includes('completion report withheld')));
     expect(await store.get(runId)).toMatchObject({ state: 'completed', result: 'done: work' });
     const file = path.join(dataDir, 'workflow-runs', `${runId}.json`);
     const durableSnapshot = await fs.readFile(file, 'utf8');
@@ -480,7 +484,7 @@ describe('workflow durability checkpoints', () => {
       }
     };
     await runtime.approve({ runId });
-    await waitFor(() => warn.mock.calls.some((call) => call.join(' ').includes('completion report withheld')), 1_000);
+    await waitFor(() => warn.mock.calls.some((call) => call.join(' ').includes('completion report withheld')));
     expect(JSON.parse(durableSnapshot)).toMatchObject({ state: 'running' });
     await runtime.deliverPending();
     expect(agents.reports).toEqual([]);
@@ -654,7 +658,7 @@ describe('workflow durability checkpoints', () => {
     disk.beforeRename = async (snapshot) => { if (snapshot.agents.length) throw new Error('disk unavailable'); };
     try {
       await runtime.approve({ runId });
-      await waitFor(() => warn.mock.calls.some((call) => call.join(' ').includes('completion report withheld')), 1_000);
+      await waitFor(() => warn.mock.calls.some((call) => call.join(' ').includes('completion report withheld')));
       await store.flush();
       await new Promise((resolve) => setImmediate(resolve));
       expect(await store.get(runId)).toMatchObject({ state: 'completed', result: [null, null, null, null, null, null], agentsStarted: 0 });
@@ -765,13 +769,18 @@ describe('workflow runtime', () => {
   });
 
   it('keeps at most the concurrency limit of agents working', async () => {
-    // The first agent holds its turn until the second starts, so a loaded machine
-    // cannot finish it early and leave only one working.
-    let secondStarted;
-    const overlap = new Promise((resolve) => { secondStarted = resolve; });
+    // The first agent holds its turn until the second is working too, so a
+    // loaded machine cannot finish it early and leave only one working.
+    // Counting started agents is not enough: an agent is started before its
+    // session and prompt are saved, and only counts as running after those
+    // saves, so the first could leave during the second's saves.
+    let secondWorking;
+    let working = 0;
+    const overlap = new Promise((resolve) => { secondWorking = resolve; });
     const agents = fakeAgentSessions({
       duringTurn: async () => {
-        if (agents.started.length >= 2) secondStarted();
+        working += 1;
+        if (working >= 2) secondWorking();
         await overlap;
       },
     });

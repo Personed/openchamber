@@ -1,9 +1,18 @@
-import { expect, test } from 'bun:test';
+import { afterAll, expect, test } from 'bun:test';
 import { directoryEnvironment } from './test-support/directoryEnvironment';
 
 const home = '/home/user';
 const chatsRoot = `${home}/.config/openchamber/chats`;
-const environment = directoryEnvironment({ home, vscode: true });
+// The host root answers 503 until it is available, and runtimeFetch retries
+// a 503 GET through a restart window (750ms + 1.5s + 3s) before the store
+// sees the failure. Fake timers would never advance that window while the
+// test awaits the resolution, so run on real timers and accelerate the
+// retry delays instead.
+const environment = directoryEnvironment({ home, vscode: true, fakeTimers: false });
+const realSetTimeout = globalThis.setTimeout;
+Object.defineProperty(globalThis, 'setTimeout', { value: (handler: () => void, delay?: number, ...args: unknown[]) =>
+  realSetTimeout(handler, delay === 750 || delay === 1500 || delay === 3000 ? 0 : delay, ...args) });
+afterAll(() => { globalThis.setTimeout = realSetTimeout; });
 let rootAvailable = false;
 let allowMkdir = false;
 const allocations: string[] = [];

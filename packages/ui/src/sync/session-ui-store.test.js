@@ -43,12 +43,25 @@ import { subscribeSpaceSessionProject } from './space-session-project';
 // A send compares its selection with the server's session record. Unless a
 // test says otherwise, the server holds what the sync store holds.
 let serverSessionRead;
+// No runtime base is injected here, so the background catalog reads a send
+// waits on (skills, config, agents) fail on relative URLs, and runtimeFetch
+// now retries those network resets through a restart window (750ms + 1.5s +
+// 3s) before the send proceeds. Accelerate the retry delays so a send that
+// waits on several such reads does not burn seconds per read and time out,
+// leaving its stubs to be restored over the next test's.
+let realSetTimeout;
 beforeEach(() => {
   serverSessionRead = spyOn(opencodeClient, 'getSession').mockImplementation(async (id) => (
     getAllSyncSessions().find((session) => session.id === id) ?? { id }
   ));
+  realSetTimeout = globalThis.setTimeout;
+  Object.defineProperty(globalThis, 'setTimeout', { value: (handler, delay, ...args) =>
+    realSetTimeout(handler, delay === 750 || delay === 1500 || delay === 3000 ? 0 : delay, ...args) });
 });
-afterEach(() => serverSessionRead.mockRestore());
+afterEach(() => {
+  serverSessionRead.mockRestore();
+  globalThis.setTimeout = realSetTimeout;
+});
 
 // The client decides the model and agent writes inside its send order; a stub
 // does the same and keeps the result on the call it records.
