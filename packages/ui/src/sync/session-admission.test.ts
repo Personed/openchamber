@@ -122,7 +122,10 @@ beforeEach(() => {
         trustWrites += 1;
       } else {
         trustReads += 1;
-        if (trustFailures-- > 0) return new Response(null, { status: 503 });
+        // 500, not a transient gateway status: runtimeFetch retries
+        // 502/503/504 reads through a restart window, and the backoff under
+        // test is admission's own retry after a failed trust read.
+        if (trustFailures-- > 0) return new Response(null, { status: 500 });
         if (onTrustRead) await onTrustRead(directory);
       }
       return Response.json({ directory, trusted: (trusted || !runsCode) && !(canonicalTrustPending && directory === canonicalDirectory),

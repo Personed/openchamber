@@ -38,7 +38,9 @@ const openai: SpaceModelAccess = { kind: 'model', provider: 'openai', upstream: 
 
 // The host: the creation answers the entry and carries the access; the list answers the space
 // running in `listedDirectory` with the access given, or, when `grantAnswer` is a refusal, with that refusal listed.
-// The first `failedLists` reads of the list answer 503.
+// The first `failedLists` reads of the list fail. A non-transient failure:
+// runtimeFetch retries a 503 through a restart window, which would consume
+// several of those reads inside a single list read.
 const host = (grantAnswer: { status: number; body: { grant?: unknown; code?: string; message?: string } }, listedSetup: SpaceEntry['setup'] = null, createdSetup: SpaceEntry['setup'] = null, listedDirectory = DIRECTORY, failedLists = 0, listedState: SpaceEntry['state'] = 'running') => {
   const created: unknown[] = [];
   let carried = false;
@@ -46,7 +48,7 @@ const host = (grantAnswer: { status: number; body: { grant?: unknown; code?: str
   globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
     if ((init?.method ?? 'GET') === 'GET') {
       if (new URL(String(input), 'http://host').pathname === '/api/openchamber/spaces' && (listReads += 1) <= failedLists) {
-        return new Response(JSON.stringify({ code: 'space_journey_failed', message: 'down' }), { status: 503 });
+        return new Response(JSON.stringify({ code: 'space_journey_failed', message: 'down' }), { status: 500 });
       }
       const given = carried && grantAnswer.status === 200 && grantAnswer.body.grant ? [grantAnswer.body.grant] : [];
       const accessFailures = carried && grantAnswer.status !== 200 ? [{ provider: 'openai', code: grantAnswer.body.code ?? '', message: grantAnswer.body.message ?? '' }] : [];

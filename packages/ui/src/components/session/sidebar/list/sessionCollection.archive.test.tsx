@@ -297,11 +297,12 @@ describe('useSessionProjectCollection archive coverage', () => {
 
     test('a child index that never loads stops hiding the child once its retries run out', async () => {
       const realSetTimeout = globalThis.setTimeout;
-      const timerSpy = spyOn(globalThis, 'setTimeout').mockImplementation(Object.assign((...parameters: Parameters<typeof setTimeout>) => {
-        const [run, ms, ...rest] = parameters;
-        return realSetTimeout(run, ms !== undefined && RETRY_DELAYS.has(ms) ? 0 : ms, ...rest);
-      }, realSetTimeout));
-      restoreSpies.push(() => timerSpy.mockRestore());
+      // Each 503 read is first retried by runtimeFetch through its restart
+      // window (750ms + 1.5s + 3s, four attempts) before the child index's
+      // own retry delays run; accelerate both layers to zero.
+      Object.defineProperty(globalThis, 'setTimeout', { value: (handler: () => void, delay?: number, ...args: unknown[]) =>
+        realSetTimeout(handler, delay !== undefined && (RETRY_DELAYS.has(delay) || delay === 750 || delay === 1500 || delay === 3000) ? 0 : delay, ...args) });
+      restoreSpies.push(() => { globalThis.setTimeout = realSetTimeout; });
       await startWindowed(async () => new Response('unavailable', { status: 503 }));
       expect(collectionIds('rootSessions')).toEqual([ACTIVE_ID]);
 

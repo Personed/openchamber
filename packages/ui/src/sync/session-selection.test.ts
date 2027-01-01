@@ -30,6 +30,7 @@ const originalRuntime = { apiBaseUrl: getRuntimeApiBaseUrl(), runtimeKey: getRun
 const requests: Array<{ path: string; directory: string | null }> = []
 let manager: ChildStoreManager
 let restoreFetch = () => {}
+let restoreTimers = () => {}
 let serverAgent: string
 let serverModel: Session["model"]
 let respond: (path: string) => Response | Promise<Response>
@@ -41,6 +42,13 @@ const selectAgent = (agent?: string) => resolveSendSelection(SESSION_ID, DIRECTO
 })
 
 beforeEach(() => {
+  // runtimeFetch retries a GET through a restart window (750ms + 1.5s + 3s)
+  // on a 502/503/504: a failed read below is answered four times before the
+  // selection sees it. Accelerate those delays so the window runs instantly.
+  const realSetTimeout = globalThis.setTimeout
+  Object.defineProperty(globalThis, "setTimeout", { value: (handler: () => void, delay?: number, ...args: unknown[]) =>
+    realSetTimeout(handler, delay === 750 || delay === 1500 || delay === 3000 ? 0 : delay, ...args) })
+  restoreTimers = () => { globalThis.setTimeout = realSetTimeout }
   requests.length = 0
   serverAgent = "plan"
   serverModel = MODEL
@@ -60,6 +68,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  restoreTimers()
   restoreFetch()
   manager.disposeAll()
   setSyncRefs(opencodeClient.getSdkClient(), new ChildStoreManager(), "")
@@ -116,14 +125,15 @@ describe("send agent selection", () => {
     respond = () => new Response(null, { status: 503 })
 
     await expect(selectAgent("build")).rejects.toThrow()
-    expect(requests).toHaveLength(1)
+    // The 503 is retried through the restart window: four reads, then failure.
+    expect(requests).toHaveLength(4)
   })
 
   test("a failed server read without an agent states the picked model explicitly instead of blocking", async () => {
     respond = () => new Response(null, { status: 503 })
 
     expect(await selectAgent()).toEqual({ model: MODEL })
-    expect(requests).toHaveLength(1)
+    expect(requests).toHaveLength(4)
   })
 
   test("a failed agent read rolls the send back without prompt-confirmation reads", async () => {
@@ -144,7 +154,7 @@ describe("send agent selection", () => {
         agent: "build",
       })).rejects.toThrow()
 
-      expect(requests).toHaveLength(1)
+      expect(requests).toHaveLength(4)
       expect(removed).toHaveLength(1)
       expect(manager.getChild(DIRECTORY)?.getState().session_status[SESSION_ID]?.type).toBe("idle")
     } finally {

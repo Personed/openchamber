@@ -225,7 +225,8 @@ describe("server-owned message queue", () => {
     respond = () => calls.length === 1 ? first.promise : json({ revision: 12, sessions: [] })
     const bootstrap = useMessageQueueStore.getState().hydrate()
     const recovery = useMessageQueueStore.getState().resync()
-    first.resolve(new Response(null, { status: 503 }))
+    // A non-transient failure: runtimeFetch retries a 503 through a restart window.
+    first.resolve(new Response(null, { status: 500 }))
     await Promise.all([bootstrap, recovery])
     expect(calls).toHaveLength(2)
     expect(useMessageQueueStore.getState().queuedMessages[key]).toBeUndefined()
@@ -254,7 +255,8 @@ describe("server-owned message queue", () => {
 
   test("a failed refresh preserves the projection and a later recovery retries", async () => {
     applyMessageQueueUpdatedEvent(updated(10, session([serverItem("q1", "queued")])), "runtime-a")
-    respond = () => new Response(null, { status: 503 })
+    // A non-transient failure: runtimeFetch retries a 503 through a restart window.
+    respond = () => new Response(null, { status: 500 })
     await expect(useMessageQueueStore.getState().resync()).rejects.toThrow()
     expect(useMessageQueueStore.getState().queuedMessages[key]).toHaveLength(1)
     respond = () => json({ revision: 12, sessions: [] })
@@ -1047,7 +1049,8 @@ describe("a session in an isolated space", () => {
 
   test("a space that cannot be read keeps what was last known of its queue", async () => {
     useMessageQueueStore.setState({ queuedMessages: { [spaceKey]: [{ id: "s0", content: "space", text: "space", createdAt: 1 }] } })
-    respond = () => new Response("{}", { status: 503 })
+    // A non-transient failure: runtimeFetch retries a 503 through a restart window.
+    respond = () => new Response("{}", { status: 500 })
     await useMessageQueueStore.getState().refreshUpstreamQueue(`space:${SPACE}`)
     expect(useMessageQueueStore.getState().queuedMessages[spaceKey]?.map((m) => m.id)).toEqual(["s0"])
   })

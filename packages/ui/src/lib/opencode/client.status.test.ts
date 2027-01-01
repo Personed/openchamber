@@ -290,10 +290,17 @@ describe("v2 status and cancellation HTTP boundary", () => {
       paths.push(new URL(input instanceof Request ? input.url : input.toString()).pathname)
       return Response.json({ message: "down" }, { status: 503 })
     })
+    // A 503 lookup is retried through the restart window (750ms + 1.5s + 3s;
+    // a url-token mint on the way retries 500ms + 1s + 2s): accelerate those
+    // delays and model the first answer plus three retries.
+    const realSetTimeout = globalThis.setTimeout
+    Object.defineProperty(globalThis, "setTimeout", { value: (handler: () => void, delay?: number, ...args: unknown[]) =>
+      realSetTimeout(handler, delay === 500 || delay === 750 || delay === 1000 || delay === 1500 || delay === 2000 || delay === 3000 ? 0 : delay, ...args) })
     try {
       await expect(opencodeClient.writeOpenCodeTempFiles("/repo", [{ filename: "image-1.png", bytes: new Uint8Array([1]) }])).rejects.toThrow()
-      expect(paths).toEqual(["/api/info"])
+      expect(paths).toEqual(["/api/info", "/api/info", "/api/info", "/api/info"])
     } finally {
+      globalThis.setTimeout = realSetTimeout
       fetch.mockRestore()
     }
   })

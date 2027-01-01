@@ -27,6 +27,10 @@ test('tray launch seeds dropdown quotas and native openings share freshness even
   const clock = spyOn(Date, 'now').mockImplementation(() => now);
   const settings = spyOn(useQuotaStore.getState(), 'loadSettings').mockResolvedValue();
   const fetch = spyOn(useQuotaStore.getState(), 'fetchProviderQuota').mockResolvedValue(true);
+  // The extension/configured-provider reads still hit the network; answer a
+  // plain 500 (not a transient 502/503/504 or a reset, which runtimeFetch
+  // now retries through a restart window) so they fail at once.
+  const network = spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 500 }));
   const interval = spyOn(window, 'setInterval');
   const Readout = () => { useQuotaAutoRefresh(); return null; };
   const flush = async (initial = false) => { await act(async () => refreshTrayQuotas(initial)); };
@@ -50,7 +54,7 @@ test('tray launch seeds dropdown quotas and native openings share freshness even
     expect(fetch).toHaveBeenCalledTimes(3);
   } finally {
     await act(async () => root.unmount());
-    for (const spy of [clock, settings, fetch, interval]) spy.mockRestore();
+    for (const spy of [clock, settings, fetch, network, interval]) spy.mockRestore();
     useQuotaStore.setState(actions);
     useConfigStore.setState({ isInitialized: initialized });
     useQuotaStore.getState().resetForRuntimeSwitch();
@@ -146,6 +150,9 @@ test('quota fetches belong to shown readouts and stop while the document is hidd
   const actions = { loadSettings: useQuotaStore.getState().loadSettings, fetchProviderQuota: useQuotaStore.getState().fetchProviderQuota };
   const settings = spyOn(useQuotaStore.getState(), 'loadSettings').mockResolvedValue();
   const fetch = spyOn(useQuotaStore.getState(), 'fetchProviderQuota').mockResolvedValue(true);
+  // Plain 500 for the extension/configured-provider reads: a transient
+  // failure would be retried through runtimeFetch's restart window.
+  const network = spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 500 }));
   const Readout = ({ visible = true, all = false }: { visible?: boolean; all?: boolean }) => {
     useQuotaAutoRefresh(visible, all);
     return null;
@@ -223,7 +230,7 @@ test('quota fetches belong to shown readouts and stop while the document is hidd
     expect(fetch).toHaveBeenCalledTimes(beforeSlowSettings + 1);
   } finally {
     await act(async () => root.unmount());
-    for (const spy of [clock, interval, clear, add, remove, settings, fetch]) spy.mockRestore();
+    for (const spy of [clock, interval, clear, add, remove, settings, fetch, network]) spy.mockRestore();
     useQuotaStore.setState(actions);
     useConfigStore.setState({ isInitialized: previousInitialized });
     useQuotaStore.getState().resetForRuntimeSwitch();
@@ -268,6 +275,9 @@ test('hidden native windows stop quota requests even when Chromium reports visib
   const clear = spyOn(window, 'clearInterval').mockImplementation(() => {});
   const settings = spyOn(useQuotaStore.getState(), 'loadSettings').mockResolvedValue();
   const fetch = spyOn(useQuotaStore.getState(), 'fetchProviderQuota').mockResolvedValue(true);
+  // Plain 500 for the extension/configured-provider reads: a transient
+  // failure would be retried through runtimeFetch's restart window.
+  const network = spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 500 }));
   const Readout = () => { useQuotaAutoRefresh(); return null; };
   const nativeVisibility = async (visible: boolean) => {
     await act(async () => {
@@ -291,7 +301,7 @@ test('hidden native windows stop quota requests even when Chromium reports visib
     expect(fetch).toHaveBeenCalledTimes(2);
   } finally {
     await act(async () => root.unmount());
-    for (const spy of [clock, interval, clear, settings, fetch]) spy.mockRestore();
+    for (const spy of [clock, interval, clear, settings, fetch, network]) spy.mockRestore();
     useQuotaStore.setState(actions);
     useConfigStore.setState({ isInitialized: previousInitialized });
     useQuotaStore.getState().resetForRuntimeSwitch();

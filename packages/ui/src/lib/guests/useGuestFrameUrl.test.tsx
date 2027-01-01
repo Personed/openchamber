@@ -107,7 +107,8 @@ describe('guest frame URL lifecycle', () => {
   test('a background frame waits for settings and can retry a failed read', async () => {
     await render({ ...initial, entry: 'background.html', requiresSettings: true });
     expect(current().src).toBe('');
-    await act(async () => { finishSettings?.(new Response('', { status: 503 })); });
+    // A non-transient failure: runtimeFetch retries a 503 through a restart window.
+    await act(async () => { finishSettings?.(new Response('', { status: 500 })); });
     expect(current().status).toBe('error');
     await act(async () => { current().retry(); });
     expect(current().src).toBe('');

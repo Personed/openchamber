@@ -120,6 +120,21 @@ const testAgent = (name: string, options?: Partial<TestAgent>): Agent => ({
   ...(options?.options ? { options: options.options } : {}),
 });
 
+// runtimeFetch retries a GET through a restart window (750ms + 1.5s + 3s)
+// on a 502/503/504: a 503 agent list is answered four times (the first
+// answer plus three retries) before the store sees the failure. Accelerate
+// those delays so the semantic 503 cases model the window without waiting.
+const throughRestartWindow = async <T,>(run: () => Promise<T>): Promise<T> => {
+  const realSetTimeout = globalThis.setTimeout;
+  Object.defineProperty(globalThis, 'setTimeout', { value: (handler: () => void, delay?: number, ...args: unknown[]) =>
+    realSetTimeout(handler, delay === 750 || delay === 1500 || delay === 3000 ? 0 : delay, ...args) });
+  try {
+    return await run();
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+};
+
 const deferred = <T,>() => {
   let resolve!: (value: T) => void;
   let reject!: (error: unknown) => void;
@@ -2286,12 +2301,13 @@ describe('useConfigStore provider persistence', () => {
       updatedAt: 1,
     });
     const toastsBefore = toast.getHistory().length;
-    await useConfigStore.getState().initializeApp();
+    await throughRestartWindow(() => useConfigStore.getState().initializeApp());
 
     expect(useConfigStore.getState().isInitialized).toBe(true);
     expect(useConfigStore.getState().lastInitFailure).toBeNull();
     expect(getWorktreeBootstrapState(DIRECTORY)?.status).toBe('failed');
-    expect(listAgentsCalls).toBe(1);
+    // One store attempt, answered four times through the restart window.
+    expect(listAgentsCalls).toBe(4);
     const shown = toast.getHistory().slice(toastsBefore);
     expect(shown.map((entry) => ('title' in entry ? entry.title : undefined))).toEqual(['Worktree setup failed']);
   }, 10_000);
@@ -2302,7 +2318,7 @@ describe('useConfigStore provider persistence', () => {
       throw Object.assign(new Error('Download failed'), { status: 503 });
     };
     worktreeBootstrapStatuses.set(DIRECTORY, failed);
-    await useConfigStore.getState().loadAgents({ directory: DIRECTORY });
+    await throughRestartWindow(() => useConfigStore.getState().loadAgents({ directory: DIRECTORY }));
     expect(getWorktreeBootstrapState(DIRECTORY)?.status).toBe('failed');
 
     worktreeBootstrapStatuses.set(DIRECTORY, { status: 'ready', phase: 'setup-ready', error: null, updatedAt: 2 });
@@ -2323,7 +2339,7 @@ describe('useConfigStore provider persistence', () => {
     listAgentsImpl = async () => {
       throw Object.assign(new Error('OpenCode is restarting'), { status: 503 });
     };
-    await useConfigStore.getState().initializeApp();
+    await throughRestartWindow(() => useConfigStore.getState().initializeApp());
 
     expect(useConfigStore.getState().isInitialized).toBe(false);
     expect(useConfigStore.getState().lastInitFailure?.step).toBe('loadAgents');
@@ -2336,9 +2352,10 @@ describe('useConfigStore provider persistence', () => {
     };
     worktreeBootstrapStatuses.set(DIRECTORY, { status: 'pending', phase: 'directory-created', error: null, updatedAt: 1 });
     const toastsBefore = toast.getHistory().length;
-    await useConfigStore.getState().loadAgents({ directory: DIRECTORY });
+    await throughRestartWindow(() => useConfigStore.getState().loadAgents({ directory: DIRECTORY }));
 
-    expect(listAgentsCalls).toBe(3);
+    // Three store attempts, each answered four times through the window.
+    expect(listAgentsCalls).toBe(12);
     expect(getWorktreeBootstrapState(DIRECTORY)).toBeNull();
     expect(toast.getHistory().length).toBe(toastsBefore);
   }, 10_000);

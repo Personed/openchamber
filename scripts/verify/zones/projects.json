@@ -454,6 +454,7 @@
             {"do":"network.block","urls":["*/api/projects/*/config*"]},
             {"do":"press","key":"Enter"},
             {"do":"see","on":"toast.error","text":"Failed to save worktree setup commands"},
+            {"do":"see","on":"projects.section","item":"projects.worktree","text":"Couldn't read this project's setup"},
             {"do":"network.allow"},
             {"do":"click","on":"projects.button","text":"Try again","exact":true},
             {"do":"field","on":"projects.field","label":"Setup command 1","equals":"echo original"},

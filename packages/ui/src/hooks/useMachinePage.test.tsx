@@ -61,8 +61,9 @@ test('a block page is read once for many blocks, and again after the machine may
   await draw('two');
   expect([shown.includes('first build'), pageReads]).toEqual([true, 1]);
 
-  // A list that could not be read says nothing about the page.
-  status = 502;
+  // A list that could not be read says nothing about the page. A
+  // non-transient failure: runtimeFetch retries a 502 through a restart window.
+  status = 500;
   await changed();
   await draw('away');
   expect(pageReads).toBe(1);

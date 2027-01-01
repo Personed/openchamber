@@ -378,7 +378,10 @@ describe('provider catalog refresh directories', () => {
   test('a failed directory retains its catalog while the other directory refreshes', async () => {
     const previous = selectProvidersForDirectory(useConfigStore.getState(), SETTINGS);
     catalogs.set(CHATS, ['chat-provider', 'new-chat-provider']);
-    providerResponse = async directory => directory === SETTINGS ? new Response(null, { status: 503 }) : providerList(directory);
+    // 500, not a transient gateway status: runtimeFetch retries 502/503/504
+    // reads through a restart window, and this test counts the catalog
+    // refresh's own attempts, not the transport's.
+    providerResponse = async directory => directory === SETTINGS ? new Response(null, { status: 500 }) : providerList(directory);
     const error = spyOn(console, 'error').mockImplementation(() => {});
     try {
       const reload = refreshStoresForCatalogKind('model', [SETTINGS]);

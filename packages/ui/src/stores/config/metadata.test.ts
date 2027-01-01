@@ -138,7 +138,10 @@ describe('models catalogue', () => {
   });
 
   test('a failed read is not repeated until the providers load again', async () => {
-    answer = () => new Response('no', { status: 502 });
+    // A plain 500, not a transient 502/503/504: runtimeFetch retries those
+    // through a restart window, and this test is about the catalogue's own
+    // refusal to repeat a failed read, not the transport's retries.
+    answer = () => new Response('no', { status: 500 });
     const metadata = await load(configured);
     await settled();
     const attempts = requests.length;

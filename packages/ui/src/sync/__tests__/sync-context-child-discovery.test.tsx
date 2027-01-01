@@ -174,6 +174,19 @@ const installHookTestDomWithStorage = () => {
   }
 }
 
+// The event pipeline's WebSocket auth mint and the provider's background
+// reads fail on relative URLs here, and both now retry those network
+// resets through a restart window (mint: 500ms + 1s + 2s; runtimeFetch:
+// 750ms + 1.5s + 3s) before the pipeline falls back to SSE and marks the
+// stream gap. Accelerate the retry delays so the gap lands at mount, not
+// seconds into a real-timer test. Returns the restore.
+const accelerateRestartWindow = (): (() => void) => {
+  const realSetTimeout = globalThis.setTimeout
+  Object.defineProperty(globalThis, 'setTimeout', { value: (handler: () => void, delay?: number, ...args: unknown[]) =>
+    realSetTimeout(handler, delay === 500 || delay === 750 || delay === 1000 || delay === 1500 || delay === 2000 || delay === 3000 ? 0 : delay, ...args) })
+  return () => { globalThis.setTimeout = realSetTimeout }
+}
+
 const waitFor = async (predicate: () => boolean, timeoutMs: number): Promise<boolean> => {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
@@ -206,14 +219,22 @@ describe('SyncProvider child-session discovery pagination', () => {
     parentsSeenOnDiscoveryCalls.length = 0
     parentMessageFetches.length = 0
     const sdk = OpenCode.make({ baseUrl: 'http://discovery.test', fetch: () => hang<Response>() })
+    const restoreTimers = accelerateRestartWindow()
+    let root: ReturnType<typeof createRoot> | undefined
+    // The parent is running a turn (below), so the authoritative status
+    // resync after the stream gap must keep reporting it busy; an empty
+    // snapshot would settle it idle before the watchdog tick that owes
+    // discovery, whenever in the retry window the gap lands.
+    readActiveStatuses = async () => ({ ses_parent: { type: 'busy' } })
 
     try {
       // Seed the persisted cache so the watchdog's first pass (before any
       // bootstrap session commit) sees the parent as a candidate.
       seedPersistedSessions(DIRECTORY, [rootSession('ses_parent', 'parent', 1500)])
 
-      const root = createRoot(dom.container)
-      await act(async () => root.render(
+      const mountedRoot = createRoot(dom.container)
+      root = mountedRoot
+      await act(async () => mountedRoot.render(
         <SyncProvider sdk={sdk} directory={DIRECTORY}>
           <div />
         </SyncProvider>,
@@ -252,9 +273,14 @@ describe('SyncProvider child-session discovery pagination', () => {
       const finalState = store?.getState()
       const mergedChild = finalState?.session.find((session) => session.id === 'ses_child')
       expect(mergedChild?.parentID).toBe('ses_parent')
-
-      await act(async () => root.unmount())
     } finally {
+      // Unmount before restoring the DOM even when an expectation failed:
+      // a mounted root scheduling work after `window` is gone crashes the
+      // next test with "window is not defined".
+      const mounted = root
+      if (mounted) await act(async () => mounted.unmount())
+      readActiveStatuses = async () => ({})
+      restoreTimers()
       setActiveSession('', '')
       dom.restore()
     }
@@ -624,10 +650,16 @@ describe('SyncProvider active-session watchdog status poll', () => {
   test('polls status for a busy session and not for an idle viewed one', async () => {
     const dom = installHookTestDomWithStorage()
     const sdk = OpenCode.make({ baseUrl: 'http://poll.test', fetch: () => hang<Response>() })
+    // The test's own sleeps wait on the real timer: 1000ms is also a mint
+    // retry delay, so the accelerated timer would skip the idle baseline.
+    const realSetTimeout = globalThis.setTimeout
+    const restoreTimers = accelerateRestartWindow()
+    let root: ReturnType<typeof createRoot> | undefined
     try {
       seedPersistedSessions(DIRECTORY, [rootSession('ses_idle', 'idle', 1500)])
-      const root = createRoot(dom.container)
-      await act(async () => root.render(
+      const mountedRoot = createRoot(dom.container)
+      root = mountedRoot
+      await act(async () => mountedRoot.render(
         <SyncProvider sdk={sdk} directory={DIRECTORY}>
           <div />
         </SyncProvider>,
@@ -640,16 +672,17 @@ describe('SyncProvider active-session watchdog status poll', () => {
         session_status: { ...state.session_status, ses_idle: { type: 'idle' } },
       }))
 
-      await new Promise((resolve) => setTimeout(resolve, 1000))
+      await new Promise((resolve) => realSetTimeout(resolve, 1000))
       const idleBaseline = activeStatusReads
-      await new Promise((resolve) => setTimeout(resolve, 6000))
+      await new Promise((resolve) => realSetTimeout(resolve, 6000))
       expect(activeStatusReads).toBe(idleBaseline)
 
       store?.setState((state) => ({ session_status: { ...state.session_status, ses_idle: { type: 'busy' } } }))
       expect(await waitFor(() => activeStatusReads > idleBaseline, 6000)).toBe(true)
-
-      await act(async () => root.unmount())
     } finally {
+      const mounted = root
+      if (mounted) await act(async () => mounted.unmount())
+      restoreTimers()
       setActiveSession('', '')
       dom.restore()
     }
